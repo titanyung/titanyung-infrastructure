@@ -1,0 +1,38 @@
+{
+  "source_chat": "6afe84ad-1c1c-8191-8f3a-9ea63b47b0a8",
+  "source_chat_title": "规划 BWH 后台迁移",
+  "recovery_method": "reconstructed original source and applied recorded embedded-playback patches",
+  "source_creation_record": "exec-d96737cc-7804-4010-85e9-e48735151c57",
+  "widevine_patch_records": [
+    "exec-e12f5fcf-d238-4e32-ad8d-e81dbb1798b2",
+    "exec-a3c256f8-ecbf-4b79-9f48-0c18a08c387b"
+  ],
+  "redaction_repair": {
+    "file": "app/auth.js",
+    "expression": "password: password.value"
+  },
+  "runtime_version": "45.5.0+wvcus",
+  "runtime_archive_sha256": "395da63f026e8327dee5dde28f493290ffd8ef6fa7b428dc46fbcd5ab9913dc5",
+  "runtime_executable_sha256": "fd99f7cd3b18d607ed743fb7181942637a64d0050df773cf85f47d16c42f1e87",
+  "app_files": {
+    "auth-preload.cjs": "c462302157e851b3dd3644ef453a6ddd2c292e851e8ad73a143decba55d4d497",
+    "auth.html": "585e97281b755a344ce9635403dfce214b22420349f1381162feecfd0928bb60",
+    "auth.js": "d31efca9ae9c8f537adf827cfc1936566b1d44046c1d44f1fc9ceb08cfdb73a5",
+    "main.cjs": "82c0b7ac02c78658009995ed47cdda59aec3c8d0b0733543beac7ac6932381ae",
+    "package.json": "5a0cba4798a143d93998ff890fcb278d72555effb22c3b5177ac1a5976baefbf"
+  },
+  "rebuilt_app_asar_sha256": "64413eb1a24641cc2dd09bd4335ef05157236dd03d1d35afab315b03424152bb",
+  "previous_development_archive": {
+    "name": "Titanyung-Task-Widevine-Development-3.1.2-win-x64.zip",
+    "recorded_sha256": "de34e1577cbc2307e17cbf0e5441fcb07bdc14575fb11d7ddc8cd5ce4898afef",
+    "original_binary_available": false
+  },
+  "production_signature_status": "verified",
+  "publication_status": "not_published_missing_deployment_channel",
+  "production_installer_baseline_sha256": "7f5bc4d91dc7f64e8a2bbf274ba9f417958c3471635091789e7bcdd2f3640d07",
+  "source_baseline_verified_against_production": true,
+  "public_vmp_signature_sha256": "876db6bbf1184d956a9a5b64f16a7e907d1ae1acaa282179e7b0f9787d6dbbb2",
+  "installer_sha256": "2eee1f8b683ff9456fc96e71ad145d396dff3b70a3bf420e076be5da1241b83c",
+  "installer_bytes": 110576278,
+  "installer_extraction_verified": true
+}

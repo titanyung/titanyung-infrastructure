@@ -1,0 +1,26 @@
+--- a/downloads/index.html
++++ b/downloads/index.html
+@@ -20,8 +20,8 @@
+     <div class="task-service-grid">
+       <section class="task-service-group">
+         <h2>Windows x64</h2>
+-        <p>3.1.1 · 安装版</p>
+-        <a href="./Titanyung-Task-Setup-3.1.1-windows-x64.exe" download>下载 Windows 安装版 EXE</a>
++        <p>3.1.2 · 安装版</p>
++        <a href="./Titanyung-Task-Setup-3.1.2-windows-x64.exe" download>下载 Windows 安装版 EXE</a>
+       </section>
+       <section class="task-service-group">
+         <h2>Android</h2>
+--- a/downloads/clients/index.html
++++ b/downloads/clients/index.html
+@@ -46,8 +46,8 @@
+         <h2 id="task-downloads">任务管理系统</h2>
+         <ul>
+           <li>
+-            <div><strong>Windows x64</strong><span class="detail">3.1.1 · 安装版</span></div>
+-            <a class="action" href="/downloads/Titanyung-Task-Setup-3.1.1-windows-x64.exe" aria-label="下载任务管理系统 Windows 安装版 EXE" download>下载 EXE</a>
++            <div><strong>Windows x64</strong><span class="detail">3.1.2 · 安装版</span></div>
++            <a class="action" href="/downloads/Titanyung-Task-Setup-3.1.2-windows-x64.exe" aria-label="下载任务管理系统 Windows 安装版 EXE" download>下载 EXE</a>
+           </li>
+           <li>
+             <div><strong>Android</strong><span class="detail">3.1.2 · Android 8.0 及以上</span></div>

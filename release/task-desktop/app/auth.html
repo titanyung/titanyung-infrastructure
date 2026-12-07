@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>登录网页服务</title>
+<style>
+body{font:14px system-ui,sans-serif;color:#edf5ff;background:#101f33;margin:20px}
+p{color:#9bb0c9;overflow-wrap:anywhere;min-height:1lh}
+label{display:grid;gap:5px;margin-bottom:10px}input,button{font:inherit;color:inherit;background:#0c192a;border:1px solid #29405d;border-radius:7px;padding:7px 9px}
+button{cursor:pointer} button[type=submit]{background:#1f3d53} .actions{display:flex;justify-content:flex-end;gap:8px}
+</style>
+<script defer src="auth.js"></script>
+</head>
+<body>
+<form id="auth">
+  <strong>登录网页服务</strong>
+  <p id="site"></p>
+  <label>账号<input name="username" autocomplete="username" autofocus></label>
+  <label>密码<input name="password" type="password" autocomplete="current-password"></label>
+  <div class="actions"><button type="button" id="cancel">取消</button><button type="submit">登录</button></div>
+</form>
+</body>
+</html>

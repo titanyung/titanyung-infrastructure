@@ -1,0 +1,62 @@
+# Titanyung Task Windows 3.1.2
+
+This release restores the Windows workbench source and the approved myTV SUPER
+embedded playback changes from the chat “规划 BWH 后台迁移”. The original runtime
+archive is Castlabs ECS 45.5.0+wvcus win32-x64, SHA-256
+`395da63f026e8327dee5dde28f493290ffd8ef6fa7b428dc46fbcd5ab9913dc5`.
+
+The prior chat's original creation command supplies the authentication UI and
+main process. Its later patches supply navigation compatibility and Widevine
+readiness. One automatic redaction removed the authentication form's JavaScript
+expression; it is restored as `password.value`, and the form behavior is tested
+with synthetic credentials. This is a source reconstruction; the old binary
+`app.asar` was not accessible in this workspace.
+
+The reconstructed authentication files and original main-process baseline were
+then checked byte for byte against the full production Windows 3.1.1 installer,
+whose SHA-256 is `7f5bc4d91dc7f64e8a2bbf274ba9f417958c3471635091789e7bcdd2f3640d07`.
+They match. `artifacts/app.asar` is the rebuilt embedded-playback app and
+`artifacts/Titanyung Task.exe.sig` is its runtime's public production VMP
+signature, not a private signing key. The signed runtime executable hash and all
+artifact hashes are recorded in `recovery.json`.
+
+## Build and sign
+
+1. Extract the verified vendor runtime. Rename `electron.exe` to
+   `Titanyung Task.exe` without editing its bytes. Pack `app/` into
+   `resources/app.asar` with `@electron/asar`.
+2. Use the official `castlabs-evs` client and an authenticated private config:
+   `python3 -m castlabs_evs.vmp --no-ask sign-pkg --name-hint 'Titanyung Task' PAYLOAD`.
+   Keep passwords, tokens, upload URLs, and signing caches outside Git.
+   When rebuilding the exact recorded vendor executable, copy the already
+   verified public `.sig` from `artifacts/` instead of requesting a new signature.
+3. Run `build.sh PAYLOAD TOOLS_NODE_MODULES OUTPUT` with electron-builder
+   26.18.0. The default mode requires a valid production VMP signature before
+   building. `candidate` mode permits a local package for review while signing
+   is blocked; it must not be published as a signed release.
+
+The NSIS app ID, upgrade GUID, user install mode, shortcuts, and languages match
+the prior Windows 3.1.1 installer. Linux builds use electron-builder's built-in
+uninstaller extractor instead of Wine. The final payload must be extracted and
+checked again, including its VMP signature, before publication. VMP signing does
+not supply an Authenticode publisher certificate.
+
+## Checks and publication
+
+Run `node test-auth.cjs` and the recovered embedded-playback regression script.
+Read the current production download pages and installer hashes through the
+authorized deployment channel before preparing the final page diff. Preserve
+both download entry points, back up their current bytes, add the new installer
+under its versioned filename, update each page atomically, and verify a full
+public HTTPS download against the new SHA-256. Keep the previous installer for
+rollback. A Windows playback check remains necessary to establish real TVB
+playback, beyond source tests and signature verification.
+
+The prepared deployment bundle includes `manifest.json`, the installer, both
+updated download pages and `publish.py`. On the target server, run
+`python3 publish.py` for read-only validation, followed by
+`python3 publish.py --apply` through the authorized deployment channel. The
+publisher requires both live page hashes to match its captured baseline, keeps
+private backups, verifies complete public HTTPS downloads, and restores the
+pages if verification fails. Its rollback and concurrent-change behavior are
+covered by `test_publish.py`.

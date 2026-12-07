@@ -1,0 +1,26 @@
+{
+  "appId": "top.titanyung.task",
+  "productName": "Titanyung Task",
+  "electronVersion": "45.5.0",
+  "directories": {"app": "app"},
+  "files": ["main.cjs", "auth-preload.cjs", "auth.html", "auth.js"],
+  "npmRebuild": false,
+  "publish": [],
+  "win": {
+    "target": "nsis",
+    "signAndEditExecutable": false,
+    "artifactName": "Titanyung-Task-Setup-${version}-windows-x64.${ext}"
+  },
+  "nsis": {
+    "guid": "af057fa8-e7cf-5e47-9de3-a5c930593724",
+    "oneClick": false,
+    "perMachine": false,
+    "differentialPackage": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "任务管理系统",
+    "uninstallDisplayName": "任务管理系统",
+    "installerLanguages": ["zh_CN", "en_US"]
+  }
+}
