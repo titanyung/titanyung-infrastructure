@@ -2,6 +2,25 @@
 ; include unrelated executables and its shell pipeline depends on local policy.
 ; nsProcess enumerates Windows processes natively and returns 603 when absent.
 !include "nsProcess.nsh"
+!ifndef BUILD_UNINSTALLER
+!include "${PROJECT_DIR}/legacy-crc-allowlist.nsh"
+Var taskLegacyRepairResult
+Var taskLegacyCrc0
+Var taskLegacyCrc1
+Var taskLegacyCrc2
+Var taskLegacyCrc3
+Var taskLegacyBackup
+
+!macro taskRepairLegacyCopy
+  !insertmacro taskRepairKnownLegacy "$uninstallerFileNameTemp" "$PLUGINSDIR\crc-repair-backups"
+  !insertmacro taskInstallerLog "legacy_crc_check result=$taskLegacyRepairResult"
+  ${If} $taskLegacyRepairResult == "failed"
+    MessageBox MB_OK|MB_ICONSTOP "无法修复旧卸载器的校验。原安装目录未修改，请查看安装日志。" /SD IDOK
+    SetErrorLevel 13
+    Quit
+  ${EndIf}
+!macroend
+!endif
 
 !macro taskInstallerLog TEXT
   Push $R8

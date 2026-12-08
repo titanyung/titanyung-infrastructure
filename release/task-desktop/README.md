@@ -84,6 +84,30 @@ verified on a Windows machine. Attempts to run installation tests under Wine
 failed in the WoW64 loader before entering the installer, so they provide no
 installation acceptance evidence.
 
+### Uninstaller integrity repair and revision 4
+
+The Linux `UninstallerReader` path concatenates a PE stub with the uninstaller
+data. For these builds, its stored NSIS CRC did not match the resulting file.
+NSIS rejects it before running the uninstall script and exits with code 2.
+The affected production 3.1.1 uninstaller has SHA-256
+`cb0cdb5ee0b301641777bbf5241057167bc2aa508651a9fcc95dc6d404ae9eaf`.
+
+Revision 4 corrects the generated uninstaller CRC before embedding it, then
+checks both the final installer and its embedded uninstaller. It repairs a
+temporary copy of an affected legacy uninstaller only after an exact SHA-512
+match against `legacy-uninstallers.json`. It verifies the complete repaired
+file hash before execution. CRC checking stays enabled; only the last four
+checksum bytes change. `test-nsis-integrity.cjs` checks all four affected
+published uninstallers, unchanged executable bytes, CRC validity, and repeated
+repair. Run it with the directory containing the extracted public fixtures.
+
+The small standalone repair tool applies the same guarded repair to the known
+installation in `C:\Program Files\Titanyung Task`. It backs up the original
+under `C:\ProgramData\Titanyung-Task-Repair` and checks the resulting hash. If
+using this tool with the existing r3 installer, run the tool again after
+installation to correct r3's newly installed uninstaller too. Revision 4
+handles both the legacy copy and its own uninstaller automatically.
+
 The prepared deployment bundle includes `manifest.json`, the installer, both
 updated download pages and `publish.py`. On the target server, run
 `python3 publish.py` for read-only validation, followed by

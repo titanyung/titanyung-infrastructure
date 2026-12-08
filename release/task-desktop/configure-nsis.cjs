@@ -24,6 +24,9 @@ replace('installSection.nsh',
   '!insertmacro installApplicationFiles',
   '!insertmacro taskInstallerLog "extract_begin path=$INSTDIR"\n!insertmacro installApplicationFiles\n!insertmacro taskInstallerLog "extract_complete"');
 replace('include/installUtil.nsh',
+  '  !insertmacro copyFile "$uninstallerFileName" "$uninstallerFileNameTemp"',
+  '  !insertmacro copyFile "$uninstallerFileName" "$uninstallerFileNameTemp"\n  !insertmacro taskRepairLegacyCopy');
+replace('include/installUtil.nsh',
   '      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY OneMoreAttempt',
   '      !insertmacro taskInstallerLog "legacy_uninstall_failed result=$R0 path=$uninstallerFileName"\n' +
   '      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "旧版卸载未能完成（退出码 $R0）。请取消安装，并查看 %TEMP%\\Titanyung-Task-Install-r3.log。" /SD IDCANCEL IDRETRY OneMoreAttempt');

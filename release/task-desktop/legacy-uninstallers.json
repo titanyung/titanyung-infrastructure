@@ -1,0 +1,58 @@
+[
+  {
+    "release": "3.1.1",
+    "bytes": 135966,
+    "old_sha256": "cb0cdb5ee0b301641777bbf5241057167bc2aa508651a9fcc95dc6d404ae9eaf",
+    "old_sha512": "13c15634f554795e6da1e5aa3fd2275abc22eeae1b9f08bb4dbb614703ab4612fccedead7f195e62b10f2631e3c1735359443a4bd56587ce68b554272558fb06",
+    "repaired_sha256": "5b4a895ccfa26b9f68573575079b6bc82c08e25787d398224b7c43121dbd68b4",
+    "repaired_sha512": "8c6c057c078d68b98a0bffb8693d690d199672dc14f8a4fc9188479f67413627e769e44ba94505f4162d0fbadaa35c8b0cae343a2dea4ff25afec1176ff1d716",
+    "crc_bytes": [
+      188,
+      148,
+      111,
+      13
+    ]
+  },
+  {
+    "release": "3.1.2",
+    "bytes": 135966,
+    "old_sha256": "f449b811cab935f48150c374c382514e47a8bf6456a566ba6fbb3277c1386603",
+    "old_sha512": "2f9b7d8b2d51a57c0deec3a2f12fef4257e5899bfdc5d64948342ec60a27525395104ffbb7cdfa0bc23315a97f992ba0d28b3afe827c07751abb32bdcce041ed",
+    "repaired_sha256": "39e2e87baade7889ecbee03a3ee3d0b33eadfda7f9a4f8604669160cbf7c29c9",
+    "repaired_sha512": "2a114626f92ca43bc51f2447daa0d5aba0ddae5215d976c03bfd0dfa9bd4ee13411a0530f8a6f47e4f69e97c20405ac830d2d369d675d069884293741cbc4bd1",
+    "crc_bytes": [
+      130,
+      68,
+      62,
+      110
+    ]
+  },
+  {
+    "release": "r2",
+    "bytes": 133647,
+    "old_sha256": "8b310b52d53664c538c36c9e91627a0e789c46932d147c6dc8df6c1f0a401816",
+    "old_sha512": "9f233c2968e915da7192768720516340512419c85cebe47095df3acf9bb137f946daf689e71006fd7f808e531d44cbd79882a529e3a26ae38742097378a590c2",
+    "repaired_sha256": "987452f65e05a15dfa736f0e3b7ac232a4001d4989458df5797f46500a648cd5",
+    "repaired_sha512": "0601578513fb71811705a32f8e8f1be4d2a029ce87d227dd16b5e0d4bc50ec43622467ebd9abafb6793382d96173daad01e4e8b2fbc6c12aa6ded36bdc468288",
+    "crc_bytes": [
+      26,
+      112,
+      255,
+      140
+    ]
+  },
+  {
+    "release": "r3",
+    "bytes": 133808,
+    "old_sha256": "6f2d9bac41867303eaed8fb90568dc91c48ed20e7da13d6ae698aade53227ad3",
+    "old_sha512": "44d9dfac414d5cd57d0c55b28fa94b9b4b290032545cddbc87ceb9940b49e6024413fe2cdf0511dbf02fcaeed8ee90e7ca3b438e3c99c161a7578059325bc2ac",
+    "repaired_sha256": "420f18db930c2db317f941d84830d8578de63436ea97d12800483507a0de43d3",
+    "repaired_sha512": "ce1a0c69122542be9bb98513debe8008502a38e2457679dca47670216f86327228cbccdbb9927101770b4a6d3418ddfed266d4b13ce47d15695b8439009411e8",
+    "crc_bytes": [
+      86,
+      67,
+      71,
+      3
+    ]
+  }
+]

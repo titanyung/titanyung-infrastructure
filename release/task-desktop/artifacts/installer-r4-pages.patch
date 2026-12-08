@@ -1,0 +1,22 @@
+--- a/downloads/index.html
++++ b/downloads/index.html
+@@ -21,7 +21,7 @@
+       <section class="task-service-group">
+         <h2>Windows x64</h2>
+         <p>3.1.2 · 修正版安装器</p>
+-        <a href="./Titanyung-Task-Setup-3.1.2-r3-windows-x64.exe" download>下载 Windows 安装版 EXE</a>
++        <a href="./Titanyung-Task-Setup-3.1.2-r4-windows-x64.exe" download>下载 Windows 安装版 EXE</a>
+         <p><a href="./Titanyung-Task-3.1.2-windows-x64.zip" download>下载 Windows ZIP 解压版</a>（完整解压后运行）</p>
+       </section>
+       <section class="task-service-group">
+--- a/downloads/clients/index.html
++++ b/downloads/clients/index.html
+@@ -47,7 +47,7 @@
+         <ul>
+           <li>
+             <div><strong>Windows x64</strong><span class="detail">3.1.2 · 修正版安装器</span></div>
+-            <a class="action" href="/downloads/Titanyung-Task-Setup-3.1.2-r3-windows-x64.exe" aria-label="下载任务管理系统 Windows 安装版 EXE" download>下载 EXE</a>
++            <a class="action" href="/downloads/Titanyung-Task-Setup-3.1.2-r4-windows-x64.exe" aria-label="下载任务管理系统 Windows 安装版 EXE" download>下载 EXE</a>
+           </li>
+           <li>
+             <div><strong>Windows x64 ZIP 解压版</strong><span class="detail">3.1.2 · 完整解压后运行</span></div>

@@ -14,6 +14,7 @@ PAGE_NAMES = ('index.html', 'clients/index.html')
 INSTALLER = 'Titanyung-Task-Setup-3.1.2-windows-x64.exe'
 REPAIR_INSTALLER = 'Titanyung-Task-Setup-3.1.2-r2-windows-x64.exe'
 DIAGNOSTIC_INSTALLER = 'Titanyung-Task-Setup-3.1.2-r3-windows-x64.exe'
+CRC_FIXED_INSTALLER = 'Titanyung-Task-Setup-3.1.2-r4-windows-x64.exe'
 PORTABLE = 'Titanyung-Task-3.1.2-portable-windows-x64.exe'
 UNPACKED_ZIP = 'Titanyung-Task-3.1.2-windows-x64.zip'
 
@@ -21,7 +22,7 @@ UNPACKED_ZIP = 'Titanyung-Task-3.1.2-windows-x64.zip'
 def release_artifacts(manifest):
     installer = manifest.get('installer', INSTALLER)
     extras = manifest.get('extra_artifacts', [])
-    if installer not in (INSTALLER, REPAIR_INSTALLER, DIAGNOSTIC_INSTALLER) or extras not in ([], [PORTABLE], [UNPACKED_ZIP]):
+    if installer not in (INSTALLER, REPAIR_INSTALLER, DIAGNOSTIC_INSTALLER, CRC_FIXED_INSTALLER) or extras not in ([], [PORTABLE], [UNPACKED_ZIP]):
         raise RuntimeError('Unexpected release artifacts')
     return (installer, *extras)
 
