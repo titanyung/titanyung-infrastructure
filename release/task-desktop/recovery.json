@@ -80,7 +80,7 @@
     "payload_files_verified_identical": 76,
     "production_vmp_verified": true,
     "standard_zip_crc_and_payload_verified": true,
-    "windows_installation_verified": false,
+    "windows_installation_verified": true,
     "windows_playback_verified": false,
     "wine_installation_test_status": "WoW64 loader crashed before installer entry; not acceptance evidence",
     "installer": {
@@ -94,6 +94,32 @@
       "bytes": 158889977
     },
     "public_full_download_sha256_verified": true,
-    "temporary_relay_key_removed": true
+    "temporary_relay_key_removed": true,
+    "installation_required_legacy_crc_repair": true,
+    "windows_workbench_launch_verified": true
+  },
+  "installer_revision_4": {
+    "publication_status": "published",
+    "verified_at": "2026-12-08T13:36:13.101471+00:00",
+    "installer": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.2-r4-windows-x64.exe",
+      "sha256": "3c403007bfaa16b88a63a84cee80d1fd93188c898be6337e4aa715bd2d121b43",
+      "bytes": 154173180
+    },
+    "installer_crc_valid": true,
+    "embedded_uninstaller_crc_valid": true,
+    "embedded_uninstaller_sha256": "420f18db930c2db317f941d84830d8578de63436ea97d12800483507a0de43d3",
+    "known_legacy_crc_repair_hash_guarded": true,
+    "legacy_repair_windows_verified_by_user": true,
+    "windows_installation_verified": false,
+    "public_full_download_sha256_verified": true,
+    "production_vmp_verified": true
+  },
+  "uninstaller_repair_tool": {
+    "url": "https://task.titanyung.top/downloads/Titanyung-Task-Uninstaller-Repair-3.1.2.exe",
+    "sha256": "e623039c103bd1ff3876ad06c014cbcca725ebf9483f1fcb4027df6425c1e8e0",
+    "bytes": 86395,
+    "windows_legacy_repair_verified_by_user": true,
+    "known_installed_legacy_sha256": "cb0cdb5ee0b301641777bbf5241057167bc2aa508651a9fcc95dc6d404ae9eaf"
   }
 }
