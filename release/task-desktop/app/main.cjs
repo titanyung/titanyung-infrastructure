@@ -2,7 +2,8 @@
 
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
-const {app, BrowserWindow, Menu, ipcMain, session, dialog, components} = require('electron');
+const {app, BrowserWindow, Menu, ipcMain, session, dialog, components, clipboard} = require('electron');
+const {isMytvAddress, configureMediaSession, playbackProbe} = require('./media-compat.cjs');
 
 const home = 'https://task.titanyung.top/';
 const authFile = path.join(__dirname, 'auth.html');
@@ -12,6 +13,7 @@ const webPreferences = {contextIsolation: true, nodeIntegration: false, sandbox:
 const popupOptions = {width: 1180, height: 800, backgroundColor: '#071320', webPreferences};
 let widevineReady = false;
 let widevinePreparation;
+let mediaSession;
 
 function webPage(address) {
   if (address === 'about:blank') return true;
@@ -25,10 +27,38 @@ function webPage(address) {
 
 function needsWidevine(address) {
   if (process.platform !== 'win32' || widevineReady) return false;
-  const url = new URL(address);
-  const host = url.hostname.replace(/\.$/, '');
-  return url.protocol === 'https:' && !url.port &&
-    (host === 'mytvsuper.com' || host.endsWith('.mytvsuper.com'));
+  return isMytvAddress(address);
+}
+
+async function showPlaybackDiagnostics(window) {
+  const target = [window, ...BrowserWindow.getAllWindows()].find(candidate =>
+    candidate && !candidate.isDestroyed() && isMytvAddress(candidate.webContents.getURL())
+  );
+  if (!target) {
+    dialog.showErrorBox('播放诊断', '请先在程序里打开 myTV SUPER 页面，再选择播放诊断。');
+    return;
+  }
+  try {
+    const id = components?.WIDEVINE_CDM_ID;
+    const status = id ? components.status()[id] : undefined;
+    const renderer = await target.webContents.executeJavaScript(playbackProbe);
+    const report = {
+      build: '3.1.2-r5',
+      component: status ? {status: status.status, version: status.version, installedVersion: status.installedVersion} : null,
+      ...renderer,
+      drmPermissions: mediaSession?.decisions.slice() ?? []
+    };
+    const text = JSON.stringify(report, null, 2);
+    const success = renderer.widevine?.some(result => result.mediaKeysCreated);
+    const answer = await dialog.showMessageBox(target, {
+      type: success ? 'info' : 'warning', title: '播放诊断',
+      message: success ? 'Widevine 播放能力检查通过' : 'Widevine 播放能力检查未通过',
+      detail: text, buttons: ['复制诊断', '关闭'], defaultId: 0, cancelId: 1
+    });
+    if (answer.response === 0) clipboard.writeText(text);
+  } catch (error) {
+    dialog.showErrorBox('播放诊断失败', error.name + '：请重新打开 myTV SUPER 页面后重试。');
+  }
 }
 
 function prepareWidevine() {
@@ -52,7 +82,7 @@ function openAfterWidevine(contents, callback) {
     if (!contents.isDestroyed()) return callback();
   }).catch(error => {
     if (!contents.isDestroyed() && error.code !== 'ERR_ABORTED') {
-      dialog.showErrorBox('无法打开 myTV SUPER', '请检查网络连接，然后重新打开直播链接。');
+      dialog.showErrorBox('无法打开 myTV SUPER', '请检查网络连接，完全退出程序后重新打开，再进入直播。');
     }
   });
 }
@@ -144,12 +174,10 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  mediaSession = configureMediaSession(session.defaultSession);
   if (process.platform === 'win32' && components) {
     prepareWidevine().catch(() => {});
   }
-  session.defaultSession.setPermissionRequestHandler((_contents, permission, respond) =>
-    respond(permission === 'clipboard-sanitized-write')
-  );
   Menu.setApplicationMenu(Menu.buildFromTemplate([{
     label: '导航',
     submenu: [
@@ -163,6 +191,7 @@ app.whenReady().then(() => {
         if (history?.canGoForward()) history.goForward();
       }},
       {role: 'reload', label: '刷新'},
+      {label: '播放诊断', accelerator: 'Ctrl+Shift+D', click: (_, window) => showPlaybackDiagnostics(window)},
       {role: 'close', label: '关闭窗口'}
     ]
   }, {role: 'editMenu', label: '编辑'}]));

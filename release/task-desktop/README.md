@@ -108,6 +108,28 @@ using this tool with the existing r3 installer, run the tool again after
 installation to correct r3's newly installed uninstaller too. Revision 4
 handles both the legacy copy and its own uninstaller automatically.
 
+### Playback revision 5
+
+The previous permission handler rejected `mediaKeySystem`, which Electron uses
+for protected playback. Revision 5 handles both permission checks and requests,
+granting this permission only when the requesting and embedding pages are
+trusted HTTPS myTV SUPER origins. Camera, microphone, screen capture and other
+permissions remain denied. It removes the Electron and app product tokens from
+the existing user agent while retaining the actual Chromium version, avoiding
+the website's unsupported Electron browser classification.
+
+The navigation menu's playback diagnostics (`Ctrl+Shift+D`) calls the real EME
+key-system access and MediaKeys creation APIs, and reports codec support and
+the active CDM version. Its copyable report contains origins, without page
+paths, query strings, cookies or CDM filesystem paths. Permission tests cover
+untrusted subframes and domain lookalikes as well as both Electron handlers.
+
+The small TVB updater checks the existing runtime, public VMP signature and
+application archive hashes before making changes. It backs up the old archive,
+stages and verifies the new archive, then uses an atomic Windows file replace.
+It includes the legacy uninstaller CRC repair. Installed users can use this
+small updater rather than downloading the complete runtime again.
+
 The prepared deployment bundle includes `manifest.json`, the installer, both
 updated download pages and `publish.py`. On the target server, run
 `python3 publish.py` for read-only validation, followed by

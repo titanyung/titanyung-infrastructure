@@ -1,0 +1,34 @@
+--- a/downloads/index.html
++++ b/downloads/index.html
+@@ -21,8 +21,9 @@
+       <section class="task-service-group">
+         <h2>Windows x64</h2>
+         <p>3.1.2 · 修正版安装器</p>
+-        <a href="./Titanyung-Task-Setup-3.1.2-r4-windows-x64.exe" download>下载 Windows 安装版 EXE</a>
+-        <p><a href="./Titanyung-Task-3.1.2-windows-x64.zip" download>下载 Windows ZIP 解压版</a>（完整解压后运行）</p>
++        <a href="./Titanyung-Task-Setup-3.1.2-r5-windows-x64.exe" download>下载 Windows 安装版 EXE</a>
++        <p><a href="./Titanyung-Task-3.1.2-r5-windows-x64.zip" download>下载 Windows ZIP 解压版</a>（完整解压后运行）</p>
++        <p>已安装 3.1.2？<a href="./Titanyung-Task-TVB-Update-r5.exe" download>下载 TVB 播放小更新</a></p>
+       </section>
+       <section class="task-service-group">
+         <h2>Android</h2>
+--- a/downloads/clients/index.html
++++ b/downloads/clients/index.html
+@@ -47,11 +47,15 @@
+         <ul>
+           <li>
+             <div><strong>Windows x64</strong><span class="detail">3.1.2 · 修正版安装器</span></div>
+-            <a class="action" href="/downloads/Titanyung-Task-Setup-3.1.2-r4-windows-x64.exe" aria-label="下载任务管理系统 Windows 安装版 EXE" download>下载 EXE</a>
++            <a class="action" href="/downloads/Titanyung-Task-Setup-3.1.2-r5-windows-x64.exe" aria-label="下载任务管理系统 Windows 安装版 EXE" download>下载 EXE</a>
+           </li>
+           <li>
+             <div><strong>Windows x64 ZIP 解压版</strong><span class="detail">3.1.2 · 完整解压后运行</span></div>
+-            <a class="action" href="/downloads/Titanyung-Task-3.1.2-windows-x64.zip" aria-label="下载任务管理系统 Windows ZIP 解压版" download>下载 ZIP</a>
++            <a class="action" href="/downloads/Titanyung-Task-3.1.2-r5-windows-x64.zip" aria-label="下载任务管理系统 Windows ZIP 解压版" download>下载 ZIP</a>
++          </li>
++          <li>
++            <div><strong>TVB 播放小更新</strong><span class="detail">适用于已安装的 Windows 3.1.2</span></div>
++            <a class="action" href="/downloads/Titanyung-Task-TVB-Update-r5.exe" download>下载更新</a>
+           </li>
+           <li>
+             <div><strong>Android</strong><span class="detail">3.1.2 · Android 8.0 及以上</span></div>

@@ -2,8 +2,10 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const path = require('node:path');
 
-const source = fs.readFileSync(process.argv[2], 'utf8');
+const sourceFile = path.resolve(process.argv[2] || path.join(__dirname, 'app/main.cjs'));
+const source = fs.readFileSync(sourceFile, 'utf8');
 const settle = () => new Promise(setImmediate);
 const video = 'https://www.mytvsuper.com/tc/live/81/';
 
@@ -34,7 +36,7 @@ function boot() {
     app, BrowserWindow, components, ipcMain: {handle() {}}, Menu: {}, session: {},
     dialog: {showErrorBox(...args) { operations.errors.push(args); }}
   };
-  const context = {URL, process:{platform:'win32'}, __dirname:'/tmp/app', require:name => name==='electron' ? electron : require(name)};
+  const context = {URL, process:{platform:'win32'}, __dirname:path.dirname(sourceFile), require:name => name==='electron' ? electron : name.startsWith('./') ? require(path.resolve(path.dirname(sourceFile), name)) : require(name)};
   vm.runInNewContext(source, context);
   const events = {};
   const contents = {
