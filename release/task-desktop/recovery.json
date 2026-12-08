@@ -69,5 +69,31 @@
     "public_full_download_sha256_verified": true,
     "previous_installers_preserved": true,
     "temporary_relay_key_removed": true
+  },
+  "installer_revision_3": {
+    "publication_status": "published",
+    "verified_at": "2026-12-08T03:40:50.202924+00:00",
+    "installer_payload": "ZIP with checked extraction result",
+    "diagnostic_log": "%TEMP%\\Titanyung-Task-Install-r3.log",
+    "legacy_uninstall_error_distinguished": true,
+    "process_error_distinguished": true,
+    "payload_files_verified_identical": 76,
+    "production_vmp_verified": true,
+    "standard_zip_crc_and_payload_verified": true,
+    "windows_installation_verified": false,
+    "windows_playback_verified": false,
+    "wine_installation_test_status": "WoW64 loader crashed before installer entry; not acceptance evidence",
+    "installer": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.2-r3-windows-x64.exe",
+      "sha256": "365fc1d66cb93dcdcc034c7c632f76680162eec0d6cb1c0349195b36c21a5e2b",
+      "bytes": 154171609
+    },
+    "standard_zip": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-3.1.2-windows-x64.zip",
+      "sha256": "3569c45f366dc9e7d247725cf2855d294b19c59bdafec4e8b8db4cb2549a3b4d",
+      "bytes": 158889977
+    },
+    "public_full_download_sha256_verified": true,
+    "temporary_relay_key_removed": true
   }
 }
