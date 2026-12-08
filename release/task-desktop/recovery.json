@@ -153,5 +153,34 @@
     "windows_update_verified": false,
     "windows_playback_verified": false,
     "temporary_relay_key_removed": true
+  },
+  "installer_revision_6": {
+    "publication_status": "published",
+    "verified_at": "2026-12-08T17:46:56.023413+00:00",
+    "installer": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.2-r6-windows-x64.exe",
+      "sha256": "0fb87faf8880d1d120e52bbc96e6f8d88bc75f8a4f4c30ed0322d30e75e0d828",
+      "bytes": 154175041
+    },
+    "standard_zip": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-3.1.2-r6-windows-x64.zip",
+      "sha256": "2d69695da4551b1784054c2e61bba9e8cb4a586aa4205ef6d59b6a2fbb426697",
+      "bytes": 158891866
+    },
+    "small_update": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-TVB-Update-r6.exe",
+      "sha256": "ac0f2ce0392d61b14ba889d546bd0d235ba99ca73ab4de7197ed1556596cd290",
+      "bytes": 102544
+    },
+    "app_asar_sha256": "e847c68f200b2bb95f7214fdbd806b6beea54642146c56fef8af4be4a07f07ed",
+    "native_popup_first_http_and_renderer_ua_regression_verified": true,
+    "windows_browser_identity_observed": "Windows10-Chrome156-null",
+    "windows_playback_observed": "DRM_NOT_SUPPORTED",
+    "windows_playback_verified": false,
+    "installer_crc_valid": true,
+    "embedded_uninstaller_crc_valid": true,
+    "production_vmp_verified": true,
+    "public_full_download_sha256_verified": true,
+    "temporary_relay_key_removed": true
   }
 }
