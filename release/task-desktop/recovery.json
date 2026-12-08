@@ -47,5 +47,27 @@
     "previous_installer_preserved": true,
     "windows_playback_verified": false,
     "temporary_relay_key_removed": true
+  },
+  "installer_revision_2": {
+    "publication_status": "published",
+    "verified_at": "2026-12-08T03:15:06.422975+00:00",
+    "process_detection": "native nsProcess exact executable image",
+    "payload_files_verified_identical": 76,
+    "production_vmp_verified": true,
+    "windows_installation_verified": false,
+    "windows_playback_verified": false,
+    "installer": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.2-r2-windows-x64.exe",
+      "sha256": "030166fcc3e13c8bc48392bc9ac49a81c1e9d3af80d2321b67e4ebe33697837f",
+      "bytes": 110571672
+    },
+    "portable": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-3.1.2-portable-windows-x64.exe",
+      "sha256": "a46d3a5a991f3848f532a473b4cca73f643afd8185116e62ed01d37f81edf613",
+      "bytes": 110419044
+    },
+    "public_full_download_sha256_verified": true,
+    "previous_installers_preserved": true,
+    "temporary_relay_key_removed": true
   }
 }
