@@ -176,6 +176,15 @@
     "native_popup_first_http_and_renderer_ua_regression_verified": true,
     "windows_browser_identity_observed": "Windows10-Chrome156-null",
     "windows_playback_observed": "DRM_NOT_SUPPORTED",
+    "windows_widevine_probe": {
+      "cdm_version": "4.10.3112.0",
+      "cdm_status": "up-to-date",
+      "h264_and_aac_supported": true,
+      "h264_media_keys_created": true,
+      "h264_software_media_keys_created": true,
+      "vp9_software_media_keys_created": true,
+      "site_drm_permission_check_allowed": true
+    },
     "windows_playback_verified": false,
     "installer_crc_valid": true,
     "embedded_uninstaller_crc_valid": true,
