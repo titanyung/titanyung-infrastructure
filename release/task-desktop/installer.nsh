@@ -3,11 +3,43 @@
 ; nsProcess enumerates Windows processes natively and returns 603 when absent.
 !include "nsProcess.nsh"
 
+!macro taskInstallerLog TEXT
+  Push $R8
+  Push $R9
+  StrCpy $R9 "0"
+  IfErrors 0 +2
+    StrCpy $R9 "1"
+  ClearErrors
+  FileOpen $R8 "$TEMP\Titanyung-Task-Install-r3.log" a
+  ${IfNot} ${Errors}
+    FileWrite $R8 "${TEXT}$\r$\n"
+    FileClose $R8
+  ${EndIf}
+  ${If} $R9 == "1"
+    SetErrors
+  ${Else}
+    ClearErrors
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+!macroend
+
+!macro preInit
+  Delete "$TEMP\Titanyung-Task-Install-r3.log"
+  ClearErrors
+  !insertmacro taskInstallerLog "installer_begin exe=$EXEPATH"
+!macroend
+
+!macro customInstall
+  !insertmacro taskInstallerLog "installation_complete path=$INSTDIR"
+!macroend
+
 !macro customCheckAppRunning
   Push $R0
 
   task_check_app:
     ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+    !insertmacro taskInstallerLog "process_check result=$R0 image=${APP_EXECUTABLE_FILENAME}"
     ${If} $R0 == 0
       MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDCANCEL IDOK task_close_app
       ${nsProcess::Unload}
@@ -24,7 +56,8 @@
         ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
       ${EndIf}
       ${If} $R0 == 0
-        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY task_check_app
+        !insertmacro taskInstallerLog "process_still_running result=$R0"
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Titanyung Task.exe 仍在运行。请在任务管理器的「详细信息」页结束该进程，然后重试。" /SD IDCANCEL IDRETRY task_check_app
         ${nsProcess::Unload}
         Pop $R0
         Quit

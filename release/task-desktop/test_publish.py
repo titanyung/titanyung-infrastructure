@@ -94,6 +94,21 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual((self.web/'index.html').read_bytes(), self.original['index.html'])
         self.assertFalse(self.backups.exists())
 
+    def test_diagnostic_installer_and_standard_zip_release(self):
+        self.repair_bundle()
+        manifest_path = self.bundle/'manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        for before, after in ((publisher.REPAIR_INSTALLER, publisher.DIAGNOSTIC_INSTALLER),
+                              (publisher.PORTABLE, publisher.UNPACKED_ZIP)):
+            (self.bundle/before).rename(self.bundle/after)
+            manifest['files'][after] = manifest['files'].pop(before)
+        manifest.update(installer=publisher.DIAGNOSTIC_INSTALLER, extra_artifacts=[publisher.UNPACKED_ZIP])
+        manifest_path.write_text(json.dumps(manifest))
+        result = publisher.publish(self.web, self.bundle, self.backups, apply=True, verifier=lambda _: None)
+        self.assertEqual(result['status'], 'published')
+        for name in (publisher.DIAGNOSTIC_INSTALLER, publisher.UNPACKED_ZIP):
+            self.assertEqual((self.web/name).read_bytes(), (self.bundle/name).read_bytes())
+
 
 if __name__ == '__main__':
     unittest.main()

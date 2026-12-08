@@ -32,6 +32,8 @@ if (process.platform === 'linux') {
 }
 JS
 
+node "$release_dir/configure-nsis.cjs" "$tools_dir"
+
 "$tools_dir/.bin/electron-builder" --projectDir "$release_dir" \
   --config "$release_dir/electron-builder.json" --win nsis --x64 --publish never \
   --prepackaged "$payload_dir" "-c.directories.output=$output_dir"

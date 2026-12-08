@@ -17,13 +17,14 @@
     "oneClick": false,
     "perMachine": false,
     "differentialPackage": false,
+    "useZip": true,
     "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
     "shortcutName": "任务管理系统",
     "uninstallDisplayName": "任务管理系统",
     "installerLanguages": ["zh_CN", "en_US"],
-    "artifactName": "Titanyung-Task-Setup-${version}-r2-windows-x64.${ext}"
+    "artifactName": "Titanyung-Task-Setup-${version}-r3-windows-x64.${ext}"
   },
   "portable": {
     "requestExecutionLevel": "user",

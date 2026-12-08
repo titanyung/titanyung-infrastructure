@@ -68,6 +68,22 @@ the verified source payload before release. Successful builds and signature
 checks do not establish Windows installation or playback success; those checks
 still require a Windows machine.
 
+### Installer revision 3
+
+NSIS reuses `appCannotBeClosed` for process-close failures, repeated legacy
+uninstaller failures, and copying the extracted 7z payload. Revision 3 uses
+the supported ZIP payload with an explicit extraction result check. It avoids
+the 7z extract-and-copy retry branch. `configure-nsis.cjs` makes version-pinned
+template changes to show installation details, distinguish legacy uninstall
+errors, and record stages in `%TEMP%\Titanyung-Task-Install-r3.log`.
+
+The separate standard ZIP contains all 76 verified program files and a short
+readme. Extract the complete folder before running `Titanyung Task.exe`; this
+package does not run an NSIS launcher. Installation and playback have not been
+verified on a Windows machine. Attempts to run installation tests under Wine
+failed in the WoW64 loader before entering the installer, so they provide no
+installation acceptance evidence.
+
 The prepared deployment bundle includes `manifest.json`, the installer, both
 updated download pages and `publish.py`. On the target server, run
 `python3 publish.py` for read-only validation, followed by
