@@ -28,11 +28,24 @@
     "original_binary_available": false
   },
   "production_signature_status": "verified",
-  "publication_status": "not_published_missing_deployment_channel",
+  "publication_status": "published",
   "production_installer_baseline_sha256": "7f5bc4d91dc7f64e8a2bbf274ba9f417958c3471635091789e7bcdd2f3640d07",
   "source_baseline_verified_against_production": true,
   "public_vmp_signature_sha256": "876db6bbf1184d956a9a5b64f16a7e907d1ae1acaa282179e7b0f9787d6dbbb2",
   "installer_sha256": "2eee1f8b683ff9456fc96e71ad145d396dff3b70a3bf420e076be5da1241b83c",
   "installer_bytes": 110576278,
-  "installer_extraction_verified": true
+  "installer_extraction_verified": true,
+  "publication": {
+    "verified_at": "2026-12-08T00:32:28.893607+00:00",
+    "installer_url": "https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.2-windows-x64.exe",
+    "download_pages_verified": [
+      "https://task.titanyung.top/downloads/",
+      "https://task.titanyung.top/downloads/clients/index.html"
+    ],
+    "public_full_download_sha256_verified": true,
+    "production_service_active": true,
+    "previous_installer_preserved": true,
+    "windows_playback_verified": false,
+    "temporary_relay_key_removed": true
+  }
 }
