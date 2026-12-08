@@ -1,6 +1,6 @@
 Unicode true
 Name "Titanyung Task TVB 播放更新"
-OutFile "/workspace/shared/downloads/titanyung-task/Titanyung-Task-TVB-Update-r5.exe"
+OutFile "/workspace/shared/downloads/titanyung-task/Titanyung-Task-TVB-Update-r6.exe"
 RequestExecutionLevel admin
 CRCCheck force
 ShowInstDetails show
@@ -34,8 +34,7 @@ Section
     StrCpy $taskAppPath "$PROGRAMFILES64\Titanyung Task"
   ${EndIf}
   StrCpy $taskArchive "$taskAppPath\resources\app.asar"
-  StrCpy $taskPending "$taskAppPath\resources\.app-r5.pending"
-  StrCpy $taskBackup "$APPDATA\Titanyung-Task-Repair\app-before-r5.asar"
+  StrCpy $taskPending "$taskAppPath\resources\.app-r6.pending"
 
   DetailPrint "正在核对已安装的签名运行库和应用版本。"
   ${StdUtils.HashFile} $R0 "SHA2-512" "$taskAppPath\Titanyung Task.exe"
@@ -48,6 +47,7 @@ Section
   ${EndIf}
   ${StdUtils.HashFile} $taskCurrentHash "SHA2-512" "$taskArchive"
   ${If} $taskCurrentHash != "${PREVIOUS_ASAR_SHA512}"
+  ${AndIf} $taskCurrentHash != "${R5_ASAR_SHA512}"
   ${AndIf} $taskCurrentHash != "${UPDATED_ASAR_SHA512}"
     Goto unsupported_version
   ${EndIf}
@@ -65,6 +65,12 @@ Section
     ${EndIf}
     ${nsProcess::Unload}
 
+  ; Check again after waiting for the user to close the application.
+  ${StdUtils.HashFile} $R0 "SHA2-512" "$taskArchive"
+  ${If} $R0 != $taskCurrentHash
+    Goto unsupported_version
+  ${EndIf}
+
   !insertmacro taskRepairKnownLegacy "$taskAppPath\Uninstall Titanyung Task.exe" "$APPDATA\Titanyung-Task-Repair"
   ${If} $taskLegacyRepairResult == "failed"
     MessageBox MB_OK|MB_ICONSTOP "卸载器校验修复未完成，应用文件尚未更新。请关闭安装器后重试。" /SD IDOK
@@ -76,24 +82,25 @@ Section
   ${EndIf}
 
   CreateDirectory "$APPDATA\Titanyung-Task-Repair"
+  StrCpy $taskBackup "$APPDATA\Titanyung-Task-Repair\app-before-r6-$taskCurrentHash.asar"
   IfFileExists "$taskBackup" backup_exists
     ClearErrors
     CopyFiles /SILENT "$taskArchive" "$taskBackup"
     IfErrors update_failed
   backup_exists:
     ${StdUtils.HashFile} $R0 "SHA2-512" "$taskBackup"
-    ${If} $R0 != "${PREVIOUS_ASAR_SHA512}"
+    ${If} $R0 != $taskCurrentHash
       Goto update_failed
     ${EndIf}
   InitPluginsDir
-  File /oname=$PLUGINSDIR\app-r5.asar "artifacts/app.asar"
-  ${StdUtils.HashFile} $R0 "SHA2-512" "$PLUGINSDIR\app-r5.asar"
+  File /oname=$PLUGINSDIR\app-r6.asar "artifacts/app.asar"
+  ${StdUtils.HashFile} $R0 "SHA2-512" "$PLUGINSDIR\app-r6.asar"
   ${If} $R0 != "${UPDATED_ASAR_SHA512}"
     Goto update_failed
   ${EndIf}
   IfFileExists "$taskPending" pending_exists
     ClearErrors
-    CopyFiles /SILENT "$PLUGINSDIR\app-r5.asar" "$taskPending"
+    CopyFiles /SILENT "$PLUGINSDIR\app-r6.asar" "$taskPending"
     IfErrors update_failed
   pending_exists:
     ${StdUtils.HashFile} $R0 "SHA2-512" "$taskPending"
@@ -102,7 +109,7 @@ Section
     ${EndIf}
   System::Call 'kernel32::MoveFileExW(w "$taskPending", w "$taskArchive", i 9)i.r0?e'
   Pop $R1
-  ${If} $R0 == 0
+  ${If} $0 == 0
     MessageBox MB_OK|MB_ICONSTOP "无法替换应用文件（Windows 错误 $R1）。原应用文件已保留，请关闭程序后重试。" /SD IDOK
     SetErrorLevel 5
     Quit
@@ -116,7 +123,7 @@ Section
     Quit
   ${EndIf}
   update_complete:
-    MessageBox MB_OK|MB_ICONINFORMATION "TVB 播放兼容更新已完成。请重新打开任务管理系统，再进入 TVB。若仍报错，可在「导航 → 播放诊断」复制检查结果。" /SD IDOK
+    MessageBox MB_OK|MB_ICONINFORMATION "TVB 播放更新 r6 已完成。安装位置：$taskAppPath。请重新打开任务管理系统。若仍报错，在「导航 → 播放诊断」复制结果。" /SD IDOK
     SetErrorLevel 0
     Quit
   unsupported_version:

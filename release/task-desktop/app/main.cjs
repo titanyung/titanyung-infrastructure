@@ -43,7 +43,7 @@ async function showPlaybackDiagnostics(window) {
     const status = id ? components.status()[id] : undefined;
     const renderer = await target.webContents.executeJavaScript(playbackProbe);
     const report = {
-      build: '3.1.2-r5',
+      build: '3.1.2-r6',
       component: status ? {status: status.status, version: status.version, installedVersion: status.installedVersion} : null,
       ...renderer,
       drmPermissions: mediaSession?.decisions.slice() ?? []
@@ -174,7 +174,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  mediaSession = configureMediaSession(session.defaultSession);
+  mediaSession = configureMediaSession(app, session.defaultSession);
   if (process.platform === 'win32' && components) {
     prepareWidevine().catch(() => {});
   }

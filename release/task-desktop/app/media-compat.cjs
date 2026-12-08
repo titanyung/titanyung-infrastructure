@@ -23,8 +23,11 @@ function origin(address) {
   try { return new URL(address).origin; } catch { return null; }
 }
 
-function configureMediaSession(mediaSession) {
+function configureMediaSession(app, mediaSession) {
   const userAgent = chromeUserAgent(mediaSession.getUserAgent());
+  // Chromium opens target=_blank links with the application fallback on the
+  // first navigation, even when the session has its own user agent override.
+  app.userAgentFallback = userAgent;
   mediaSession.setUserAgent(userAgent);
   const decisions = [];
   const check = (phase, permission, requestingUrl, embeddingUrl) => {

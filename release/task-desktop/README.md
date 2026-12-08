@@ -130,6 +130,18 @@ stages and verifies the new archive, then uses an atomic Windows file replace.
 It includes the legacy uninstaller CRC repair. Installed users can use this
 small updater rather than downloading the complete runtime again.
 
+### Playback revision 6
+
+The session user agent configured in revision 5 did not apply to the first
+request or `navigator.userAgent` of a native `target="_blank"` popup. Revision 6
+sets Electron's application fallback before creating the workbench window. A
+loopback test with Castlabs ECS 45.5.0 exercises the first popup request and the
+renderer value. This verifies the browser identification fix. A real myTV SUPER
+playback test on Windows is still required.
+
+The revision 6 updater accepts the verified original and r5 `app.asar` files,
+keeps a backup by checksum, and displays the installation it updated.
+
 The prepared deployment bundle includes `manifest.json`, the installer, both
 updated download pages and `publish.py`. On the target server, run
 `python3 publish.py` for read-only validation, followed by

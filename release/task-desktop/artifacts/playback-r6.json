@@ -1,0 +1,11 @@
+{
+  "version": "3.1.2-r6",
+  "accepted_previous_app_asar_sha256": [
+    "64413eb1a24641cc2dd09bd4335ef05157236dd03d1d35afab315b03424152bb",
+    "76725b19fbffcfd4d169a4b6935f21e39202d33074ba53c71846300de0f12422"
+  ],
+  "app_asar_sha256": "e847c68f200b2bb95f7214fdbd806b6beea54642146c56fef8af4be4a07f07ed",
+  "app_asar_bytes": 15813,
+  "runtime_executable_sha256": "fd99f7cd3b18d607ed743fb7181942637a64d0050df773cf85f47d16c42f1e87",
+  "production_vmp_verified": true
+}

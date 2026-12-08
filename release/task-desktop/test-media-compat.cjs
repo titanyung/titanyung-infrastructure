@@ -15,12 +15,14 @@ for (const permission of ['media', 'display-capture', 'clipboard-read', 'notific
   assert.equal(allowPermission(permission, tvb, tvb), false);
 }
 let request, check, configuredUA;
-const configured = configureMediaSession({
+const testApp = {};
+const configured = configureMediaSession(testApp, {
   getUserAgent: () => ua, setUserAgent: value => configuredUA = value,
   setPermissionRequestHandler: handler => request = handler,
   setPermissionCheckHandler: handler => check = handler
 });
 assert.equal(configuredUA, chromeUserAgent(ua));
+assert.equal(testApp.userAgentFallback, configuredUA);
 const contents = {getURL: () => tvb};
 assert.equal(check(contents, 'mediaKeySystem', 'https://player.mytvsuper.com', {}), true);
 assert.equal(check(contents, 'mediaKeySystem', 'https://other.example', {}), false);
