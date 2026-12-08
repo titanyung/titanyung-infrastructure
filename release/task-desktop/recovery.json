@@ -185,6 +185,16 @@
       "vp9_software_media_keys_created": true,
       "site_drm_permission_check_allowed": true
     },
+    "windows_production_vmp_sample": {
+      "workflow_run": "https://github.com/titanyung/titanyung-infrastructure/actions/runs/48124012439",
+      "environment": "GitHub-hosted Windows Server 2025",
+      "runtime": "Castlabs Electron 45.5.0+wvcus",
+      "cdm_version": "4.10.3112.0",
+      "sample": "Castlabs VMP Lab Tears of Steel H.264",
+      "backend": "Production",
+      "vmp_status": "PLATFORM_SOFTWARE_VERIFIED",
+      "decoded_video_playback_verified": true
+    },
     "windows_playback_verified": false,
     "installer_crc_valid": true,
     "embedded_uninstaller_crc_valid": true,
