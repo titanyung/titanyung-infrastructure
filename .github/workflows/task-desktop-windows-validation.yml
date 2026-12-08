@@ -1,0 +1,50 @@
+name: Task Desktop Windows validation
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths:
+      - '.github/workflows/task-desktop-windows-validation.yml'
+      - 'release/task-desktop/windows-vmp-validation.cjs'
+permissions:
+  contents: read
+jobs:
+  playback:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Check out the validation harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the published Windows runtime and run the official sample
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'titanyung-vmp-validation'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $zip = Join-Path $work 'r6.zip'
+          Invoke-WebRequest -Uri 'https://task.titanyung.top/downloads/Titanyung-Task-3.1.2-r6-windows-x64.zip' -OutFile $zip -TimeoutSec 120
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ine '2d69695da4551b1784054c2e61bba9e8cb4a586aa4205ef6d59b6a2fbb426697') { throw 'Published archive checksum mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $work
+          $payload = Join-Path $work 'Titanyung Task'
+          $exe = Join-Path $payload 'Titanyung Task.exe'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ine 'fd99f7cd3b18d607ed743fb7181942637a64d0050df773cf85f47d16c42f1e87') { throw 'Runtime checksum mismatch' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath "$exe.sig").Hash -ine '876db6bbf1184d956a9a5b64f16a7e907d1ae1acaa282179e7b0f9787d6dbbb2') { throw 'Streaming signature checksum mismatch' }
+          $resources = Join-Path $payload 'resources'
+          $original = Join-Path $resources 'original.asar'
+          Move-Item -LiteralPath (Join-Path $resources 'app.asar') -Destination $original
+          $app = Join-Path $resources 'app'
+          New-Item -ItemType Directory -Path $app | Out-Null
+          Set-Content -LiteralPath (Join-Path $app 'package.json') -Value '{"name":"titanyung-task-windows-validation","version":"1.0.0","main":"main.cjs"}' -Encoding utf8
+          Copy-Item -LiteralPath 'release/task-desktop/windows-vmp-validation.cjs' -Destination (Join-Path $app 'main.cjs')
+          Copy-Item -LiteralPath 'release/task-desktop/app/media-compat.cjs' -Destination $app
+          $env:TASK_DRM_REPORT = Join-Path $work 'result.json'
+          $env:TASK_DRM_PROFILE = Join-Path $work 'profile'
+          $proc = Start-Process -FilePath $exe -PassThru
+          if (-not $proc.WaitForExit(320000)) {
+            Stop-Process -Id $proc.Id -Force
+            throw 'DRM test timed out'
+          }
+          if (-not (Test-Path -LiteralPath $env:TASK_DRM_REPORT)) { throw "DRM test report missing" }
+          Get-Content -LiteralPath $env:TASK_DRM_REPORT
+          if ($proc.ExitCode -ne 0) { throw ('DRM test process exited ' + $proc.ExitCode) }
