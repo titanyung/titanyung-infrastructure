@@ -113,7 +113,8 @@
     "legacy_repair_windows_verified_by_user": true,
     "windows_installation_verified": false,
     "public_full_download_sha256_verified": true,
-    "production_vmp_verified": true
+    "production_vmp_verified": true,
+    "temporary_relay_key_removed": true
   },
   "uninstaller_repair_tool": {
     "url": "https://task.titanyung.top/downloads/Titanyung-Task-Uninstaller-Repair-3.1.2.exe",
@@ -121,5 +122,36 @@
     "bytes": 86395,
     "windows_legacy_repair_verified_by_user": true,
     "known_installed_legacy_sha256": "cb0cdb5ee0b301641777bbf5241057167bc2aa508651a9fcc95dc6d404ae9eaf"
+  },
+  "installer_revision_5": {
+    "publication_status": "published",
+    "verified_at": "2026-12-08T14:04:09.772770+00:00",
+    "installer": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.2-r5-windows-x64.exe",
+      "sha256": "a77d22535a75c5d9f048abadc861222c6d9bba2bafbf980d226ba35a20ee7202",
+      "bytes": 154174967
+    },
+    "standard_zip": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-3.1.2-r5-windows-x64.zip",
+      "sha256": "101c7c28e63f7d09f7cb0b2cfedec9268bbcddf76830a5c2fa14e37830b1b17a",
+      "bytes": 158891771
+    },
+    "small_update": {
+      "url": "https://task.titanyung.top/downloads/Titanyung-Task-TVB-Update-r5.exe",
+      "sha256": "b7b4e3b496d0867307100730cc86b3dd29f1d0d658bcc69566a4e798a9f93cad",
+      "bytes": 102325
+    },
+    "app_asar_sha256": "76725b19fbffcfd4d169a4b6935f21e39202d33074ba53c71846300de0f12422",
+    "previous_app_asar_sha256": "64413eb1a24641cc2dd09bd4335ef05157236dd03d1d35afab315b03424152bb",
+    "drm_permission": "mediaKeySystem allowed only for trusted HTTPS myTV SUPER requesting and embedding origins",
+    "browser_compatibility": "actual Chromium user agent without Electron and app product tokens",
+    "playback_diagnostics": "Ctrl+Shift+D: codecs, CDM version, EME access and MediaKeys creation",
+    "installer_crc_valid": true,
+    "embedded_uninstaller_crc_valid": true,
+    "production_vmp_verified": true,
+    "public_full_download_sha256_verified": true,
+    "windows_update_verified": false,
+    "windows_playback_verified": false,
+    "temporary_relay_key_removed": true
   }
 }
