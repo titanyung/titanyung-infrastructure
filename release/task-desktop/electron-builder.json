@@ -12,6 +12,7 @@
     "artifactName": "Titanyung-Task-Setup-${version}-windows-x64.${ext}"
   },
   "nsis": {
+    "include": "installer.nsh",
     "guid": "af057fa8-e7cf-5e47-9de3-a5c930593724",
     "oneClick": false,
     "perMachine": false,
@@ -21,6 +22,11 @@
     "createStartMenuShortcut": true,
     "shortcutName": "任务管理系统",
     "uninstallDisplayName": "任务管理系统",
-    "installerLanguages": ["zh_CN", "en_US"]
+    "installerLanguages": ["zh_CN", "en_US"],
+    "artifactName": "Titanyung-Task-Setup-${version}-r2-windows-x64.${ext}"
+  },
+  "portable": {
+    "requestExecutionLevel": "user",
+    "artifactName": "Titanyung-Task-${version}-portable-windows-x64.${ext}"
   }
 }

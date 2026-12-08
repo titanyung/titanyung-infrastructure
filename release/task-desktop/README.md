@@ -52,6 +52,22 @@ public HTTPS download against the new SHA-256. Keep the previous installer for
 rollback. A Windows playback check remains necessary to establish real TVB
 playback, beyond source tests and signature verification.
 
+### Installer revision 2
+
+The revision 2 installer replaces the shell-based directory-prefix process
+query with native `nsProcess` checks for the exact `Titanyung Task.exe` image.
+It retains the process-close prompt and refuses to proceed when process
+enumeration fails. The runtime, application archive, production VMP signature,
+version, application ID, and upgrade GUID stay the same. Its filename includes
+`3.1.2-r2` so a browser cannot reuse the earlier installer download.
+
+A separate `3.1.2-portable` EXE packages the same signed runtime and app. It
+extracts and launches the program without installing or invoking an existing
+uninstaller. Both artifacts must be extracted and their payloads compared with
+the verified source payload before release. Successful builds and signature
+checks do not establish Windows installation or playback success; those checks
+still require a Windows machine.
+
 The prepared deployment bundle includes `manifest.json`, the installer, both
 updated download pages and `publish.py`. On the target server, run
 `python3 publish.py` for read-only validation, followed by

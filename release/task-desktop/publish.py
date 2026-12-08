@@ -12,6 +12,16 @@ from urllib.request import urlopen
 
 PAGE_NAMES = ('index.html', 'clients/index.html')
 INSTALLER = 'Titanyung-Task-Setup-3.1.2-windows-x64.exe'
+REPAIR_INSTALLER = 'Titanyung-Task-Setup-3.1.2-r2-windows-x64.exe'
+PORTABLE = 'Titanyung-Task-3.1.2-portable-windows-x64.exe'
+
+
+def release_artifacts(manifest):
+    installer = manifest.get('installer', INSTALLER)
+    extras = manifest.get('extra_artifacts', [])
+    if installer not in (INSTALLER, REPAIR_INSTALLER) or extras not in ([], [PORTABLE]):
+        raise RuntimeError('Unexpected release artifacts')
+    return (installer, *extras)
 
 
 def digest(path):
@@ -20,7 +30,7 @@ def digest(path):
 
 
 def verify_public(manifest):
-    for name in (*PAGE_NAMES, INSTALLER):
+    for name in (*PAGE_NAMES, *release_artifacts(manifest)):
         url = 'https://task.titanyung.top/downloads/' + name
         with urlopen(url, timeout=90) as response:
             if response.status != 200:
@@ -35,9 +45,11 @@ def publish(web, bundle, backup_root, apply=False, verifier=verify_public):
     manifest = json.loads((bundle / 'manifest.json').read_text())
     if manifest.get('production_vmp_verified') is not True:
         raise RuntimeError('A verified production VMP signature is required')
-    if set(manifest['files']) != {*PAGE_NAMES, INSTALLER}:
+    artifacts = release_artifacts(manifest)
+    names = (*PAGE_NAMES, *artifacts)
+    if set(manifest['files']) != set(names):
         raise RuntimeError('Unexpected release files')
-    for name in (*PAGE_NAMES, INSTALLER):
+    for name in names:
         source = bundle / name
         if source.is_symlink() or digest(source) != manifest['files'][name]['sha256']:
             raise RuntimeError('Release file mismatch: ' + name)
@@ -45,29 +57,30 @@ def publish(web, bundle, backup_root, apply=False, verifier=verify_public):
         target = web / name
         if target.is_symlink() or digest(target) != manifest['files'][name]['previous_sha256']:
             raise RuntimeError('Production page changed: ' + name)
-    if (web / INSTALLER).exists():
-        raise RuntimeError('Versioned installer already exists; reconcile before retrying')
+    if any((web / name).exists() for name in artifacts):
+        raise RuntimeError('Versioned artifact already exists; reconcile before retrying')
     if not apply:
-        return {'status': 'validated', 'installer': INSTALLER}
+        return {'status': 'validated', 'installer': artifacts[0]}
 
     backup_root = Path(backup_root)
     backup_root.mkdir(parents=True, exist_ok=True)
     backup = Path(tempfile.mkdtemp(prefix='task-desktop-3.1.2-', dir=backup_root))
     stage = Path(tempfile.mkdtemp(prefix='.task-desktop-release-', dir=web.parent))
     published_pages = []
-    installer_published = False
+    published_artifacts = []
     try:
         for name in PAGE_NAMES:
             saved = backup / name
             saved.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(web / name, saved)
-        for name in (*PAGE_NAMES, INSTALLER):
+        for name in names:
             staged = stage / name
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(bundle / name, staged)
             staged.chmod(0o644)
-        os.replace(stage / INSTALLER, web / INSTALLER)
-        installer_published = True
+        for name in artifacts:
+            os.replace(stage / name, web / name)
+            published_artifacts.append(name)
         for name in PAGE_NAMES:
             os.replace(stage / name, web / name)
             published_pages.append(name)
@@ -80,8 +93,8 @@ def publish(web, bundle, backup_root, apply=False, verifier=verify_public):
             restore = stage / ('restore-' + name.replace('/', '-'))
             shutil.copy2(backup / name, restore)
             os.replace(restore, web / name)
-        if installer_published:
-            (web / INSTALLER).unlink()
+        for name in reversed(published_artifacts):
+            (web / name).unlink()
         raise
     finally:
         shutil.rmtree(stage)
