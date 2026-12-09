@@ -9,8 +9,8 @@ permissions:
   contents: read
   actions: read
 env:
-  PREVIEW_VERSION: '3.1.6'
-  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.6-windows-x64.exe
+  PREVIEW_VERSION: '3.1.7'
+  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.7-windows-x64.exe
 jobs:
   windows-installer:
     runs-on: windows-2025
@@ -71,11 +71,11 @@ jobs:
           $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
           $deliverables = Join-Path $layout 'deliverables'
           $setup = Join-Path $deliverables $env:PREVIEW_SETUP_NAME
-          $previousName = 'Titanyung-Task-WebView2-Preview-Setup-3.1.4-windows-x64.exe'
+          $previousName = 'Titanyung-Task-WebView2-Preview-Setup-3.1.6-windows-x64.exe'
           $previousSetup = Join-Path $layout $previousName
-          Invoke-WebRequest -Uri "https://media.githubusercontent.com/media/titanyung/titanyung-infrastructure/fe8083d68d3329b28fcfd61264d658df77a4c0ee/$previousName" -OutFile $previousSetup -TimeoutSec 180
-          if ((Get-FileHash -LiteralPath $previousSetup).Hash.ToLowerInvariant() -ne '1cf98c8089dd38161c67a1f9d965c7f32a64f4586851d3d7a855b5144d08bdad') {
-            throw 'The previous installer differs from the distributed 3.1.4 release'
+          Invoke-WebRequest -Uri "https://media.githubusercontent.com/media/titanyung/titanyung-infrastructure/2ba2e683ff75d7917cffea82c2addb05baf50ada/$previousName" -OutFile $previousSetup -TimeoutSec 180
+          if ((Get-FileHash -LiteralPath $previousSetup).Hash.ToLowerInvariant() -ne '9476c51dbbebcfee6c6101c63368f8c3b3a09ef44f0501ff534c10913a641c53') {
+            throw 'The previous installer differs from the distributed 3.1.6 release'
           }
           $env:TASK_WEBVIEW2_SMOKE_CAPTURE_DIR = $deliverables
           ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup -PreviousSetup $previousSetup -ExpectedVersion $env:PREVIEW_VERSION
@@ -113,7 +113,7 @@ jobs:
           $secondary = Join-Path $deliverables 'WebView2-preview-secondary.png'
           $notes = Join-Path $deliverables 'draft-notes.md'
           @(
-            '任务管理系统 Windows x64。从看板打开 myTV SUPER 时，翡翠台 81 直播会在应用内的独立窗口打开。'
+            '任务管理系统 Windows x64。myTV SUPER 使用独立的 WebView2 播放资料和跟踪防护设置。'
             ''
             '可直接升级先前的 WebView2 预览，保留已有浏览资料。内含 .NET 和 WebView2 离线运行时。'
             ''

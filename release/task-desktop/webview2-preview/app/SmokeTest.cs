@@ -35,6 +35,7 @@ internal sealed class SmokeChecks
     public bool ReloadNavigation { get; set; }
     public bool TelevisionFromDashboard { get; set; }
     public bool JadeAddressFromDashboard { get; set; }
+    public bool TelevisionTrackingProfileIsolated { get; set; }
     public bool BrandingRestored { get; set; }
     public bool WorkbenchWindowPreserved { get; set; }
     public bool NarrowChromeFits { get; set; }
@@ -77,6 +78,9 @@ internal sealed class SmokeTest : IDisposable
     public string WorkbenchAddress => _fixture.Address("127.0.0.1", "/workbench");
     public string DashboardAddress => _fixture.Address("localhost", "/dashboard");
     public string TelevisionAddress => _fixture.Address("localhost", "/live");
+
+    public bool IsTelevisionAddress(string address) =>
+        address == TelevisionAddress || address == _fixture.Address("localhost", "/live/next");
 
     public bool IsFixtureUri(Uri uri) =>
         uri.Scheme == Uri.UriSchemeHttps && uri.Port == _fixture.Port &&
@@ -150,6 +154,7 @@ internal sealed class SmokeTest : IDisposable
 
         Report.RuntimeVersion = runtimeVersion;
         var workbench = TaskCore(window);
+        var originalTrackingLevel = workbench.Profile.PreferredTrackingPreventionLevel;
         Report.Checks.ControlInitialized = true;
 
         Report.Stage = "workbench-authentication";
@@ -177,6 +182,12 @@ internal sealed class SmokeTest : IDisposable
             throw new InvalidOperationException("The dashboard television link did not open its own window.");
         Report.Checks.TelevisionFromDashboard = true;
         VerifyJadeAddress();
+        if (tv.Profile.ProfileName == workbench.Profile.ProfileName ||
+            tv.Profile.PreferredTrackingPreventionLevel != CoreWebView2TrackingPreventionLevel.None ||
+            dashboard.Profile.ProfileName != workbench.Profile.ProfileName ||
+            dashboard.Profile.PreferredTrackingPreventionLevel != originalTrackingLevel ||
+            workbench.Profile.PreferredTrackingPreventionLevel != originalTrackingLevel)
+            throw new InvalidOperationException("The television tracking preference changed the default app profile.");
         if (window.Text != PreviewTheme.AppName || !televisionWindow.Text.EndsWith(" · " + PreviewTheme.AppName, StringComparison.Ordinal) ||
             window.Icon != PreviewTheme.WindowIcon || televisionWindow.Icon != PreviewTheme.WindowIcon ||
             window.NavigationButtonCount != 3 || televisionWindow.NavigationButtonCount != 3)
@@ -206,11 +217,23 @@ internal sealed class SmokeTest : IDisposable
         Report.Stage = "script-popup-opens-in-new-window";
         await EvaluateWithGestureAsync(tv, $"window.open({JsonSerializer.Serialize(nextPage)}, '_blank')", cancellation);
         var scriptWindow = await WaitForWindowAsync(() => televisionWindow.LastOpenedWindow, cancellation);
-        await WaitForDocumentAsync(scriptWindow, nextPage, "next-video", cancellation);
+        var scriptCore = await WaitForDocumentAsync(scriptWindow, nextPage, "next-video", cancellation);
         if (scriptWindow == window || scriptWindow == televisionWindow || window.BrowserWindowCount != 4 || tv.Source != TelevisionAddress)
             throw new InvalidOperationException("A scripted popup did not open independently of its source page.");
+        if (scriptCore.Profile.ProfileName != tv.Profile.ProfileName)
+            throw new InvalidOperationException("A television popup did not reuse the television profile.");
         Report.Checks.ScriptPopupOpensInNewWindow = true;
         scriptWindow.Close();
+
+        Report.Stage = "television-profile-boundary";
+        await EvaluateWithGestureAsync(tv, $"window.open({JsonSerializer.Serialize(DashboardAddress)}, '_blank')", cancellation);
+        var ordinaryWindow = await WaitForWindowAsync(() => televisionWindow.LastOpenedWindow, cancellation);
+        var ordinaryCore = await WaitForDocumentAsync(ordinaryWindow, DashboardAddress, "dashboard-view", cancellation);
+        if (ordinaryCore.Profile.ProfileName != workbench.Profile.ProfileName ||
+            ordinaryCore.Profile.PreferredTrackingPreventionLevel != originalTrackingLevel)
+            throw new InvalidOperationException("A link outside television inherited its playback tracking preference.");
+        ordinaryWindow.Close();
+        Report.Checks.TelevisionTrackingProfileIsolated = true;
 
         Report.Stage = "workbench-return";
         window.Close();

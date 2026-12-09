@@ -7,9 +7,11 @@ internal sealed class PreviewWindow : Form
 {
     private const string Workbench = "https://task.titanyung.top/";
     private const string JadeLive = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+    private const string MyTvProfile = "MyTvSuper";
     private readonly PreviewWindow _workspace;
     private readonly SmokeTest? _smoke;
     private readonly string _defaultPageTitle;
+    private readonly bool _usesMyTvProfile;
     private readonly WebView2 _view;
     private readonly Panel _contentHost;
     private readonly NavigationChrome _chrome;
@@ -27,11 +29,12 @@ internal sealed class PreviewWindow : Form
         Shown += async (_, _) => await StartAsync();
     }
 
-    private PreviewWindow(PreviewWindow? workspace, SmokeTest? smoke, string pageTitle)
+    private PreviewWindow(PreviewWindow? workspace, SmokeTest? smoke, string pageTitle, bool usesMyTvProfile = false)
     {
         _workspace = workspace ?? this;
         _smoke = smoke;
         _defaultPageTitle = pageTitle;
+        _usesMyTvProfile = usesMyTvProfile;
         Text = IsWorkspace ? PreviewTheme.AppName : $"{pageTitle} · {PreviewTheme.AppName}";
         Icon = PreviewTheme.WindowIcon;
         Name = IsWorkspace ? "TaskWorkbenchWindow" : "TaskBrowserWindow";
@@ -174,11 +177,20 @@ internal sealed class PreviewWindow : Form
     private async Task<CoreWebView2> InitializeBrowserAsync(CoreWebView2Environment environment)
     {
         _environment = environment;
-        await _view.EnsureCoreWebView2Async(environment);
+        CoreWebView2ControllerOptions? options = null;
+        if (_usesMyTvProfile)
+        {
+            options = environment.CreateCoreWebView2ControllerOptions();
+            options.ProfileName = MyTvProfile;
+        }
+        await _view.EnsureCoreWebView2Async(environment, options);
         if (_closing || IsDisposed)
             throw new OperationCanceledException();
 
         var core = CurrentCore!;
+        // myTV SUPER requires its advertising tag to initialize the player.
+        if (_usesMyTvProfile)
+            core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.None;
         ConfigureBrowser(core);
         _ready = true;
         UpdateChrome();
@@ -196,11 +208,13 @@ internal sealed class PreviewWindow : Form
                 args.Cancel = true;
                 return;
             }
-            if (args.IsUserInitiated && !args.IsRedirected &&
-                DashboardJadeAddress(core.Source, args.Uri) is { } jade)
+            var jade = args.IsUserInitiated && !args.IsRedirected ? DashboardJadeAddress(core.Source, args.Uri) : null;
+            var useMyTvProfile = UsesMyTvProfile(args.Uri);
+            if (jade is not null || useMyTvProfile != _usesMyTvProfile)
             {
                 args.Cancel = true;
-                _ = OpenSecondaryWindowAsync(popup => popup.Navigate(jade));
+                var destination = jade ?? args.Uri;
+                _ = OpenSecondaryWindowAsync(popup => popup.Navigate(destination), useMyTvProfile);
                 return;
             }
             _navigationId = args.NavigationId;
@@ -244,6 +258,17 @@ internal sealed class PreviewWindow : Form
         address == "about:blank" ||
         (TryWebAddress(address, out var uri) && (_smoke is null || _smoke.IsFixtureUri(uri!)));
 
+    private bool UsesMyTvProfile(string address)
+    {
+        if (address == "about:blank")
+            return _usesMyTvProfile;
+        if (_smoke is not null)
+            return _smoke.IsTelevisionAddress(address);
+        return Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+            uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
+            (uri.Host == "mytvsuper.com" || uri.Host.EndsWith(".mytvsuper.com", StringComparison.Ordinal));
+    }
+
     internal static string? DashboardJadeAddress(string source, string address)
     {
         if (!Uri.TryCreate(source, UriKind.Absolute, out var opener) ||
@@ -265,17 +290,19 @@ internal sealed class PreviewWindow : Form
         if (!IsAllowedNavigation(args.Uri))
             return;
 
-        var jade = DashboardJadeAddress(CurrentCore?.Source ?? "", args.Uri);
+        var destination = DashboardJadeAddress(CurrentCore?.Source ?? "", args.Uri) ?? args.Uri;
+        var useMyTvProfile = UsesMyTvProfile(destination);
         var deferral = args.GetDeferral();
         try
         {
             await OpenSecondaryWindowAsync(core =>
             {
-                if (jade is null)
+                // WebView2 requires NewWindow to share the opener's profile.
+                if (destination == args.Uri && useMyTvProfile == _usesMyTvProfile)
                     args.NewWindow = core;
                 else
-                    core.Navigate(jade);
-            });
+                    core.Navigate(destination);
+            }, useMyTvProfile);
         }
         finally
         {
@@ -283,7 +310,7 @@ internal sealed class PreviewWindow : Form
         }
     }
 
-    private async Task OpenSecondaryWindowAsync(Action<CoreWebView2> navigate)
+    private async Task OpenSecondaryWindowAsync(Action<CoreWebView2> navigate, bool useMyTvProfile)
     {
         var environment = _environment;
         if (environment is null || _closing || _workspace._closing)
@@ -292,7 +319,7 @@ internal sealed class PreviewWindow : Form
         PreviewWindow? popup = null;
         try
         {
-            popup = ShowSecondaryWindow("网页");
+            popup = ShowSecondaryWindow("网页", useMyTvProfile);
             var core = await popup.InitializeBrowserAsync(environment);
             if (_closing || _workspace._closing)
                 return;
@@ -360,9 +387,9 @@ internal sealed class PreviewWindow : Form
             _workspace.BringForward();
     }
 
-    private PreviewWindow ShowSecondaryWindow(string title)
+    private PreviewWindow ShowSecondaryWindow(string title, bool useMyTvProfile = false)
     {
-        var window = new PreviewWindow(_workspace, _smoke, title);
+        var window = new PreviewWindow(_workspace, _smoke, title, useMyTvProfile);
         var area = Screen.FromControl(this).WorkingArea;
         // Offset the new native window so the opener remains easy to select.
         window.StartPosition = FormStartPosition.Manual;

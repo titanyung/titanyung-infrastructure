@@ -233,7 +233,7 @@ try {
     }
 }
 if (-not $smoke.passed -or -not $smoke.runtimeVersion) { throw 'Installed app smoke test did not pass' }
-foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'linksOpenInNewWindow', 'scriptPopupOpensInNewWindow', 'nativeBackNavigation', 'reloadNavigation', 'televisionFromDashboard', 'jadeAddressFromDashboard', 'brandingRestored', 'workbenchWindowPreserved', 'narrowChromeFits')) {
+foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'linksOpenInNewWindow', 'scriptPopupOpensInNewWindow', 'nativeBackNavigation', 'reloadNavigation', 'televisionFromDashboard', 'jadeAddressFromDashboard', 'televisionTrackingProfileIsolated', 'brandingRestored', 'workbenchWindowPreserved', 'narrowChromeFits')) {
     if ($smoke.checks.$check -ne $true) { throw "Missing installed app check $check" }
 }
 
@@ -274,7 +274,7 @@ if ((Get-FileHash -LiteralPath $profileMarker).Hash -ne $profileHash) { throw 'U
 
 if ($PreviousSetup) {
     Invoke-CheckedProcess (Resolve-Path -LiteralPath $PreviousSetup).Path '/S' 180000
-    Assert-Version '3.1.4'
+    Assert-Version '3.1.6'
     Assert-Shortcut $desktopLink $app
     Assert-Shortcut $startLink $app
     Assert-Shortcut $removeLink $uninstaller
@@ -314,7 +314,7 @@ internal static class Fixture
         $workbenchWindow = Wait-PreviewWindow $workbench
         $secondWindow = [IntPtr]::Zero
         if (Open-DashboardWindow $workbench $workbenchWindow) {
-            Write-Output 'VERIFIED Previous 3.1.4 workbench and its dashboard popup have distinct native windows in one process'
+            Write-Output 'VERIFIED Previous 3.1.6 workbench and its dashboard popup have distinct native windows in one process'
         } else {
             $secondInstance = Start-Process -FilePath $app -PassThru
             $secondWindow = Wait-PreviewWindow $secondInstance
@@ -335,7 +335,7 @@ internal static class Fixture
             if ($secondInstance.HasExited -or [PreviewInstallTestWindows]::List($secondInstance.Id).Count -ne 0) {
                 throw 'The second preview was expected to be running with a hidden native window'
             }
-            Write-Output 'VERIFIED Two separate installed 3.1.4 instances are running, with one native window hidden'
+            Write-Output 'VERIFIED Two separate installed 3.1.6 instances are running, with one native window hidden'
         }
         Invoke-CheckedProcess $Setup '/S' 180000
         foreach ($process in $previousProcesses) {
@@ -371,7 +371,7 @@ internal static class Fixture
         Stop-TestProcess $unrelatedProcess
         Remove-Item -LiteralPath $unrelatedDirectory -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Write-Output 'VERIFIED Upgrade from 3.1.4 and uninstall closed only the running preview, with shortcuts and WebView2 profile checked'
+    Write-Output 'VERIFIED Upgrade from 3.1.6 and uninstall closed only the running preview, with shortcuts and WebView2 profile checked'
 }
 
 $fixtureLink = Join-Path $env:RUNNER_TEMP 'unowned-task-shortcut.lnk'
