@@ -44,6 +44,7 @@ jobs:
           $fixtureHash = (Get-FileHash -LiteralPath (Join-Path $app 'TaskWebView2Preview.exe')).Hash
           if ($actualHash -ne $fixtureHash) { throw "Installed executable differs at $actual" }
           Write-Output "EXACT_INSTALLED_EXE $actual $actualHash"
+          Write-Output "::notice title=Exact installed fixture::$actual $actualHash"
       - name: Compare WScript, Shell.Application, and native Unicode shell-link API
         run: |
           $ErrorActionPreference = 'Stop'
@@ -106,11 +107,15 @@ jobs:
               $fields.nativeDefault = [FixtureShellLink]::GetPath($link, 0)
               $fields.nativeRaw = [FixtureShellLink]::GetPath($link, 4)
             } catch { $fields.nativeError = $_.Exception.Message }
-            Write-Output ('SHORTCUT_DIAGNOSTIC ' + ($fields | ConvertTo-Json -Compress -Depth 4))
+            $report = $fields | ConvertTo-Json -Compress -Depth 4
+            Write-Output "SHORTCUT_DIAGNOSTIC $report"
+            Write-Output "::notice title=WebView2 shortcut diagnostic::$report"
           }
           try {
             $launched = Start-Process -FilePath $desktopLink -PassThru
-            if ($null -eq $launched) { Write-Output 'SHORTCUT_LAUNCH no process handle' }
-            elseif ($launched.WaitForExit(7000)) { Write-Output "SHORTCUT_LAUNCH exit=$($launched.ExitCode)" }
-            else { Write-Output 'SHORTCUT_LAUNCH still running' }
-          } catch { Write-Output "SHORTCUT_LAUNCH error=$($_.Exception.Message)" }
+            if ($null -eq $launched) { $outcome = 'no process handle' }
+            elseif ($launched.WaitForExit(7000)) { $outcome = "exit=$($launched.ExitCode)" }
+            else { $outcome = 'still running' }
+          } catch { $outcome = "error=$($_.Exception.Message)" }
+          Write-Output "SHORTCUT_LAUNCH $outcome"
+          Write-Output "::notice title=WebView2 shortcut launch::$outcome"
