@@ -1,0 +1,20 @@
+name: Verify Windows 3.1.4 download
+on: push
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Download the public EXE and verify its exact bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=Titanyung-Task-WebView2-Preview-Setup-3.1.4-windows-x64.exe
+          url="https://media.githubusercontent.com/media/$GITHUB_REPOSITORY/$GITHUB_SHA/$file"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 180 --output "$file" \
+            --write-out 'HTTP %{http_code}; downloaded %{size_download} bytes\n' "$url"
+          test "$(stat -c '%s' "$file")" = 350926631
+          printf '%s  %s\n' 1cf98c8089dd38161c67a1f9d965c7f32a64f4586851d3d7a855b5144d08bdad "$file" | sha256sum --check --
