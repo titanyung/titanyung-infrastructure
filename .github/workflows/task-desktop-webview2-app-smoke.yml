@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: de8960b0b852196aa4dd9743b7f3ea309d5a3a83
+          ref: 4bd9419d212574b5e2008a1038b3ee4d9278a99c
           persist-credentials: false
       - shell: pwsh
         run: |
