@@ -255,6 +255,8 @@ $appHash = (Get-FileHash -LiteralPath $app).Hash
 $assemblyHash = (Get-FileHash -LiteralPath $appAssembly).Hash
 try {
     $null = Wait-PreviewWindow $previewProcess
+    # Retain the handle to read the exit code after this shortcut-launched process stops.
+    $null = $previewProcess.SafeHandle
     Invoke-CheckedProcess $Setup '/S' 180000
     if (-not $previewProcess.WaitForExit(5000) -or $previewProcess.ExitCode -ne 0) {
         throw 'Reinstall did not close the running preview gracefully'
