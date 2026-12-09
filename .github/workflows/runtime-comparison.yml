@@ -1,0 +1,49 @@
+name: Compare installed and current official Microsoft WebView2 on Jade
+on: push
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 7c62744821c1ed68a61f311e899911ef824cb9b3
+          path: diagnostic
+          persist-credentials: false
+      - name: Build the existing Windows probe
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'tvb-runtime-probe'
+          dotnet publish diagnostic/source/TaskTvbClientDiagnostics.csproj -c Release -r win-x64 --self-contained true -o $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "TVB_RUNTIME_PROBE=$output" | Add-Content $env:GITHUB_ENV
+      - name: Run the preinstalled WebView2 runtime
+        shell: pwsh
+        run: |
+          $env:TASK_TVB_CLIENT_REPORT = Join-Path $env:RUNNER_TEMP 'before.json'
+          $app = Start-Process -FilePath (Join-Path $env:TVB_RUNTIME_PROBE 'TaskWebView2Preview.exe') -PassThru
+          if (-not $app.WaitForExit(75000)) { $app.Kill(); throw 'Initial probe timed out' }
+          if ($app.ExitCode -ne 0) { throw 'Initial probe failed' }
+          Write-Output ('JADE_RUNTIME_BEFORE ' + ((Get-Content -LiteralPath $env:TASK_TVB_CLIENT_REPORT -Raw | ConvertFrom-Json) | ConvertTo-Json -Depth 14 -Compress))
+      - name: Update only the disposable runner with the signed Microsoft runtime
+        shell: pwsh
+        run: |
+          $redist = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile $redist -TimeoutSec 100
+          $signature = Get-AuthenticodeSignature -LiteralPath $redist
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation(?:,|$)') {
+            throw 'Official Microsoft signature did not validate'
+          }
+          $process = Start-Process -FilePath $redist -ArgumentList '/silent /install' -PassThru
+          if (-not $process.WaitForExit(120000)) { $process.Kill(); throw 'Microsoft runtime update timed out' }
+          Write-Output "MICROSOFT_RUNTIME_UPDATE_EXIT $($process.ExitCode)"
+      - name: Run the same probe with fresh browser data after the update
+        shell: pwsh
+        run: |
+          $env:TASK_TVB_CLIENT_REPORT = Join-Path $env:RUNNER_TEMP 'after.json'
+          $app = Start-Process -FilePath (Join-Path $env:TVB_RUNTIME_PROBE 'TaskWebView2Preview.exe') -PassThru
+          if (-not $app.WaitForExit(75000)) { $app.Kill(); throw 'Updated probe timed out' }
+          if ($app.ExitCode -ne 0) { throw 'Updated probe failed' }
+          Write-Output ('JADE_RUNTIME_AFTER ' + ((Get-Content -LiteralPath $env:TASK_TVB_CLIENT_REPORT -Raw | ConvertFrom-Json) | ConvertTo-Json -Depth 14 -Compress))
