@@ -1,0 +1,34 @@
+name: Stage the verified WebView2 installer for download
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths: ['.github/workflows/task-desktop-webview2-stage-download.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  stage:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Download and stage the exact installer as a draft asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'verified-webview2'
+          gh run download 48225554744 --repo $env:GITHUB_REPOSITORY --name Titanyung-Task-WebView2-Preview-windows-x64 --dir $work
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Join-Path $work 'Titanyung-Task-WebView2-Preview-Setup-windows-x64.exe'
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne 'f3f55cbf3a485d6dfaa9b590ddaa576f61d6b2221fed0f56554f11443ec6016f') { throw 'Installer bytes differ from the Windows verification record' }
+          $notes = Join-Path $work 'draft-notes.md'
+          @(
+            '任务管理系统 WebView2 预览版，Windows x64。含 .NET 和 WebView2 离线运行时。'
+            ''
+            '已核验安装、启动、重装与卸载。翡翠台直播仍待实机验证。'
+            ''
+            'Windows 验证记录：https://github.com/titanyung/titanyung-infrastructure/actions/runs/48226030137'
+          ) | Set-Content -LiteralPath $notes -Encoding utf8
+          gh release create webview2-preview-download-20261209 $setup "$setup.sha256" --repo $env:GITHUB_REPOSITORY --target fd0f6ec807540bd27a8d38d0dc6fd589ac5a5b08 --draft --prerelease --title 'Titanyung Task WebView2 Preview for Windows x64' --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
