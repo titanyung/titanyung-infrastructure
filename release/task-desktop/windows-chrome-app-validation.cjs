@@ -7,6 +7,7 @@ const {once} = require('node:events');
 const os = require('node:os');
 const path = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
+const labUrl = 'https://castlabs.github.io/wv-vmp-lab/';
 
 async function startServer(content) {
   const server = http.createServer((request, response) => {
@@ -61,15 +62,44 @@ async function connectDebugger(socketUrl) {
   };
 }
 
+function loadOfficialSample() {
+  const backend = document.getElementById('backendSelect');
+  const asset = document.getElementById('contentSelect');
+  const production = Array.from(backend?.options ?? []).find(option => option.textContent.trim() === 'Production');
+  const h264 = Array.from(asset?.options ?? []).find(option => option.textContent.trim() === 'Tears of Steel / H264');
+  const button = document.getElementById('loadContentBtn');
+  if (!production || !h264 || !button || typeof window.shaka?.Player !== 'function') return false;
+  backend.value = production.value;
+  asset.value = h264.value;
+  button.click();
+  return true;
+}
+
+function officialSampleStatus() {
+  const video = document.getElementById('video');
+  const log = document.getElementById('logBox')?.textContent ?? '';
+  if (video?.readyState >= 2 && video.paused && !video.error) {
+    video.muted = true;
+    video.play().catch(() => {});
+  }
+  return {
+    decodedVideo: Boolean(video && video.currentTime >= 2 && video.getVideoPlaybackQuality().totalVideoFrames > 0),
+    vmpStatus: Array.from(log.matchAll(/<<\s+LICENSE\s*\|\s*(PLATFORM_[A-Z_]+)/g)).at(-1)?.[1] ?? null,
+    error: log.match(/Shaka Error ([A-Z0-9_]+\.[A-Z0-9_]+)/i)?.[1] ?? null,
+    mediaError: video?.error?.code ?? null
+  };
+}
+
 async function main() {
   const page = await startServer('<!doctype html><title>Cross-origin test site</title><h1>Cross-origin test site</h1>');
   const task = await startServer('<!doctype html><title>Task workbench test</title>' +
     '<a id="popup" rel="noopener noreferrer" target="_blank" href="' + page.url + '?popup">New window</a>' +
-    '<a id="same" href="' + page.url + '?same">Same window</a>');
+    '<a id="same" href="' + page.url + '?same">Same window</a>' +
+    '<a id="lab" href="' + labUrl + '">Protected test video</a>');
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'task-chrome-app-validation-'));
   const chrome = spawn(process.env.TASK_CHROME, [
     '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1',
-    '--remote-debugging-port=0', '--no-first-run', '--disable-background-networking',
+    '--remote-debugging-port=0', '--no-first-run',
     '--disable-default-apps', '--disable-sync', '--app=' + task.url
   ], {stdio: 'ignore', windowsHide: false});
   let startError;
@@ -106,12 +136,37 @@ async function main() {
     await cdp.send('Runtime.evaluate', {expression: 'document.getElementById("same").click()', userGesture: true}, rootSession);
     const same = await find(page.url + '?same');
     const sameResult = await readMode(same, same.targetId === root.targetId ? rootSession : await attach(same));
-    console.log(JSON.stringify({
+    const result = {
       product: (await cdp.send('Browser.getVersion')).product,
       workbench: before,
       offOriginBlank: {...popupResult, sameTarget: popup.targetId === root.targetId, sameWindow: popupResult.windowId === before.windowId},
       offOriginSameTab: {...sameResult, sameTarget: same.targetId === root.targetId, sameWindow: sameResult.windowId === before.windowId}
-    }, null, 2));
+    };
+    await cdp.send('Page.navigate', {url: task.url}, rootSession);
+    await find(task.url);
+    await waitFor(async () => (await cdp.send('Runtime.evaluate', {
+      expression: 'Boolean(document.getElementById("lab"))', returnByValue: true
+    }, rootSession)).result.value, 'the workbench to finish loading');
+    await cdp.send('Runtime.evaluate', {expression: 'document.getElementById("lab").click()', userGesture: true}, rootSession);
+    const lab = await find(labUrl);
+    const labSession = lab.targetId === root.targetId ? rootSession : await attach(lab);
+    const mode = await readMode(lab, labSession);
+    const sample = {mode: mode.modes, sameWindow: mode.windowId === before.windowId};
+    try {
+      await waitFor(async () => (await cdp.send('Runtime.evaluate', {
+        expression: '(' + loadOfficialSample.toString() + ')()', returnByValue: true, userGesture: true
+      }, labSession)).result.value, 'the Castlabs player to initialize');
+      for (let i = 0; i < 45; i++) {
+        await delay(1000);
+        Object.assign(sample, (await cdp.send('Runtime.evaluate', {
+          expression: '(' + officialSampleStatus.toString() + ')()', returnByValue: true, userGesture: true
+        }, labSession)).result.value);
+        if (sample.decodedVideo || sample.error || sample.mediaError) break;
+      }
+    } catch {
+      sample.outcome = 'sample-probe-unavailable';
+    }
+    console.log(JSON.stringify({...result, protectedSample: sample}, null, 2));
   } finally {
     if (cdp) {
       try { await cdp.send('Browser.close'); } catch {}
