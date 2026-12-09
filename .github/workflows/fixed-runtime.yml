@@ -30,17 +30,24 @@ jobs:
             throw 'Microsoft fixed runtime executable signature did not validate'
           }
           Write-Output "OFFICIAL_FIXED_RUNTIME verified=158.0.4370.61 sha256=$digest size=$((Get-Item -LiteralPath $cab).Length)"
-          "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=$($runtime[0].DirectoryName)" | Add-Content $env:GITHUB_ENV
+          & icacls.exe $runtime[0].DirectoryName /grant '*S-1-15-2-1:(OI)(CI)(RX)' '*S-1-15-2-2:(OI)(CI)(RX)' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Microsoft runtime directory ACL exit $LASTEXITCODE" }
+          "TVB_FIXED_RUNTIME_TEST=$($runtime[0].DirectoryName)" | Add-Content $env:GITHUB_ENV
       - name: Verify the exact fixed engine launches without touching system runtime
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP 'tvb-fixed-probe'
+          $program = 'diagnostic/source/Program.cs'
+          $source = Get-Content -LiteralPath $program -Raw
+          $source = $source.Replace('CoreWebView2Environment.CreateAsync(null, userData, options)', 'CoreWebView2Environment.CreateAsync(Environment.GetEnvironmentVariable("TVB_FIXED_RUNTIME_TEST"), userData, options)')
+          $source = $source.Replace("environment.BrowserVersionString.Split(' ')[0]", 'environment.BrowserVersionString')
+          Set-Content -LiteralPath $program -Value $source -Encoding utf8
           dotnet publish diagnostic/source/TaskTvbClientDiagnostics.csproj -c Release -r win-x64 --self-contained true -o $output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:TASK_TVB_CLIENT_REPORT = Join-Path $env:RUNNER_TEMP 'fixed.json'
           $app = Start-Process -FilePath (Join-Path $output 'TaskWebView2Preview.exe') -PassThru
           if (-not $app.WaitForExit(75000)) { $app.Kill(); throw 'Fixed runtime probe timed out' }
-          if ($app.ExitCode -ne 0) { throw 'Fixed runtime probe failed' }
           $result = Get-Content -LiteralPath $env:TASK_TVB_CLIENT_REPORT -Raw | ConvertFrom-Json
-          if ($result.runtimeVersion -ne '158.0.4370.61') { throw "Probe selected an unexpected runtime: $($result.runtimeVersion)" }
           Write-Output ('JADE_FIXED_RUNTIME_RESULT ' + ($result | ConvertTo-Json -Depth 14 -Compress))
+          if ($app.ExitCode -ne 0) { throw 'Fixed runtime probe failed' }
+          if ($result.runtimeVersion -ne '158.0.4370.61') { throw "Probe selected an unexpected runtime: $($result.runtimeVersion)" }
