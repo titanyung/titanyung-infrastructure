@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 
@@ -5,6 +6,7 @@ namespace Titanyung.WebView2Preview;
 
 internal static class Program
 {
+    private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
     private const string Workbench = "https://task.titanyung.top/";
     private const string Dashboard = "https://nav.titanyung.top/";
     private const string DashboardLink = """
@@ -23,72 +25,95 @@ internal static class Program
             return 2;
 
         var report = new DashboardReport();
-        using var window = new PreviewWindow();
+        void Save()
+        {
+            var staging = reportPath + ".pending";
+            File.WriteAllText(staging, JsonSerializer.Serialize(report,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true }));
+            File.Move(staging, reportPath, overwrite: true);
+        }
+
+        Save();
+        var constructor = typeof(PreviewWindow).GetConstructor(PrivateInstance, null,
+            [typeof(PreviewWindow), typeof(SmokeTest), typeof(string)], null)!;
+        using var window = (PreviewWindow)constructor.Invoke([null, null, "Dashboard native test"]);
         window.Shown += async (_, _) =>
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(70));
-            try { await InspectAsync(window, report, timeout.Token); }
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+            try { await InspectAsync(window, report, Save, timeout.Token); }
             catch (Exception exception)
             {
                 report.Error = exception is OperationCanceledException ? "timeout" : exception.GetType().Name;
             }
-            finally { Application.Exit(); }
+            finally
+            {
+                Save();
+                Environment.Exit(0);
+            }
         };
         Application.Run(window);
-        File.WriteAllText(reportPath, JsonSerializer.Serialize(report,
-            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true }));
-        return 0;
+        return 1;
     }
 
-    private static async Task InspectAsync(PreviewWindow window, DashboardReport report, CancellationToken token)
+    private static async Task InspectAsync(PreviewWindow window, DashboardReport report, Action checkpoint, CancellationToken token)
     {
-        CoreWebView2? core;
-        while ((core = window.CurrentCore) is null)
-            await Task.Delay(100, token);
+        report.Stage = "create-browser-environment";
+        checkpoint();
+        var profile = Path.Combine(Path.GetTempPath(), "preview-dashboard-probe-" + Guid.NewGuid());
+        var options = new CoreWebView2EnvironmentOptions { ReleaseChannels = CoreWebView2ReleaseChannels.Stable };
+        var environment = await CoreWebView2Environment.CreateAsync(null, profile, options).WaitAsync(token);
+        report.RuntimeVersion = environment.BrowserVersionString;
+        report.Stage = "initialize-browser-control";
+        checkpoint();
+        var initialize = typeof(PreviewWindow).GetMethod("InitializeBrowserAsync", PrivateInstance)!;
+        var core = await ((Task<CoreWebView2>)initialize.Invoke(window, [environment])!).WaitAsync(token);
 
-        report.RuntimeVersion = core.Environment.BrowserVersionString;
-        core.NavigationCompleted += (_, args) =>
-        {
-            if (SameOrigin(core.Source, Workbench))
-            {
-                report.WorkbenchHttpStatus = args.HttpStatusCode;
-                report.WorkbenchNavigationStatus = args.WebErrorStatus.ToString();
-            }
-        };
-
-        report.Stage = "locate-workbench-link";
+        report.Stage = "workbench-http-preflight";
+        checkpoint();
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4) };
         var workbenchHasLink = false;
-        for (var attempt = 0; attempt < 55; attempt++)
+        try
         {
-            if (Application.OpenForms.OfType<AuthenticationDialog>().Any())
+            using var response = await http.GetAsync(Workbench, HttpCompletionOption.ResponseHeadersRead, token);
+            report.WorkbenchHttpStatus = (int)response.StatusCode;
+            report.WorkbenchRequiredAuthentication = report.WorkbenchHttpStatus == 401;
+            if (response.IsSuccessStatusCode)
             {
-                report.WorkbenchRequiredAuthentication = true;
-                break;
+                report.Stage = "locate-workbench-link";
+                checkpoint();
+                core.Navigate(Workbench);
+                using var locate = CancellationTokenSource.CreateLinkedTokenSource(token);
+                locate.CancelAfter(TimeSpan.FromSeconds(5));
+                try { workbenchHasLink = await WaitForLinkAsync(core, true, locate.Token); }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                report.WorkbenchRequiredAuthentication = Application.OpenForms.OfType<AuthenticationDialog>().Any();
             }
-            if (SameOrigin(core.Source, Workbench) &&
-                await core.ExecuteScriptAsync($"Boolean({DashboardLink})").WaitAsync(token) == "true")
-            {
-                workbenchHasLink = true;
-                break;
-            }
-            await Task.Delay(250, token);
+        }
+        catch (HttpRequestException) { report.WorkbenchNavigationStatus = "http-preflight-failed"; }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            report.WorkbenchNavigationStatus = "http-preflight-timeout";
         }
 
         report.AnchorSource = workbenchHasLink ? "actual-workbench" : "synthetic-anchor";
         if (!workbenchHasLink)
         {
+            report.Stage = "load-fallback-anchor";
+            checkpoint();
             foreach (var dialog in Application.OpenForms.OfType<AuthenticationDialog>().ToArray())
                 dialog.Close();
+
             core.NavigateToString("""
                 <!doctype html><meta charset="utf-8"><title>Public dashboard link fixture</title>
                 <a href="https://nav.titanyung.top/" target="_blank" rel="noopener">Dashboard</a>
                 """);
-            while (await core.ExecuteScriptAsync($"Boolean({DashboardLink})").WaitAsync(token) != "true")
-                await Task.Delay(150, token);
+            await WaitForLinkAsync(core, false, token);
         }
         var sourceBeforeClick = core.Source;
 
         report.Stage = "activate-dashboard-link";
+        checkpoint();
         var activation = """
             (() => {
               const a = LINK;
@@ -108,6 +133,7 @@ internal static class Program
         }
 
         report.Stage = "await-native-dashboard";
+        checkpoint();
         CoreWebView2? dashboard = null;
         for (var attempt = 0; attempt < 80 && dashboard is null; attempt++)
         {
@@ -133,6 +159,7 @@ internal static class Program
         }
 
         report.Stage = "observe-dashboard-render";
+        checkpoint();
         dashboard.NavigationCompleted += (_, args) =>
         {
             report.DashboardHttpStatus = args.HttpStatusCode;
@@ -211,6 +238,27 @@ internal static class Program
             await Task.Delay(650, token);
         }
         report.Stage = "complete";
+    }
+
+    private static async Task<bool> WaitForLinkAsync(CoreWebView2 core, bool checkWorkbench, CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (checkWorkbench && Application.OpenForms.OfType<AuthenticationDialog>().Any())
+                return false;
+            if (!checkWorkbench || SameOrigin(core.Source, Workbench))
+            {
+                try
+                {
+                    if (await core.ExecuteScriptAsync($"Boolean({DashboardLink})")
+                        .WaitAsync(TimeSpan.FromMilliseconds(700), token) == "true")
+                        return true;
+                }
+                catch (TimeoutException) { }
+            }
+            await Task.Delay(200, token);
+        }
     }
 
     private static bool SameOrigin(string? address, string origin) =>

@@ -42,11 +42,11 @@ jobs:
           $publish = Join-Path $env:RUNNER_TEMP 'native-dashboard-publish'
           $env:TASK_DASHBOARD_NATIVE_REPORT = Join-Path $env:RUNNER_TEMP 'native-dashboard-report.json'
           $process = Start-Process -FilePath (Join-Path $publish 'TaskWebView2Preview.exe') -WorkingDirectory $publish -PassThru
-          if (-not $process.WaitForExit(85000)) {
-            Stop-Process -Id $process.Id -Force
-            throw 'Native dashboard process timed out'
-          }
-          if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $env:TASK_DASHBOARD_NATIVE_REPORT)) {
-            throw "Native dashboard report missing, process exit $($process.ExitCode)"
+          $exited = $process.WaitForExit(70000)
+          if (-not $exited) { Stop-Process -Id $process.Id -Force }
+          if (-not (Test-Path -LiteralPath $env:TASK_DASHBOARD_NATIVE_REPORT)) {
+            throw 'Native dashboard did not reach its first checkpoint'
           }
           Write-Output ('NATIVE_DASHBOARD_COMPARISON ' + (Get-Content -LiteralPath $env:TASK_DASHBOARD_NATIVE_REPORT -Raw))
+          if (-not $exited) { throw 'Native dashboard process timed out after the reported checkpoint' }
+          if ($process.ExitCode -ne 0) { throw "Native dashboard process exit $($process.ExitCode)" }
