@@ -1,4 +1,4 @@
-name: Trace dashboard and Jade navigation inside WebView2
+name: Verify the corrected dashboard Jade route in WebView2
 on: push
 permissions:
   contents: read
@@ -12,10 +12,10 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: f61d7dcf8237e5bd4b76576d9e3ce919eab693ca
+          ref: 89379622e8ad555021eb41321bfba6451b0f3d3f
           path: released-source
           persist-credentials: false
-      - name: Run a native trace with the released navigation logic
+      - name: Run a native trace with the updated navigation logic
         shell: pwsh
         run: |
           $source = 'released-source/release/task-desktop/webview2-preview/app'
@@ -35,7 +35,11 @@ jobs:
           $env:TASK_TVB_PROBE_REPORT = Join-Path $work 'routes.jsonl'
           $process = Start-Process -FilePath (Join-Path $output 'TaskWebView2Preview.exe') -PassThru
           try {
-            if (-not $process.WaitForExit(85000)) { Write-Warning 'The native route probe reached its time limit.' }
+            $deadline = [DateTime]::UtcNow.AddSeconds(100)
+            while (-not $process.HasExited -and -not (Test-Path -LiteralPath $env:TASK_TVB_PROBE_REPORT) -and [DateTime]::UtcNow -lt $deadline) {
+              Start-Sleep -Milliseconds 400
+            }
+            Start-Sleep -Milliseconds 250
           } finally {
             if (-not $process.HasExited) { $process.Kill() }
             if (Test-Path -LiteralPath $env:TASK_TVB_PROBE_REPORT) {

@@ -7,7 +7,8 @@ internal static class TvbRouteProbe
 {
     private const string Workbench = "https://task.titanyung.top";
     private const string Dashboard = "https://nav.titanyung.top";
-    private const string Jade = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+    private const string Jade = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+    private const string HomeControl = "https://www.mytvsuper.com/tc/home/";
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private static TvbRun? _run;
 
@@ -30,7 +31,9 @@ internal static class TvbRouteProbe
         private JsonElement? _workbenchCard;
         private JsonElement? _dashboardCard;
         private ProviderResult? _fromCard;
+        private ProviderResult? _dashboardHomeFixture;
         private ProviderResult? _direct;
+        private ProviderResult? _homeControl;
         private string? _error;
 
         internal void Attach(PreviewWindow window, CoreWebView2 core, bool isWorkbench)
@@ -56,10 +59,11 @@ internal static class TvbRouteProbe
 
         private async Task RunAsync(PreviewWindow root, CoreWebView2 rootCore)
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(52));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(85));
             try
             {
                 var cancellation = deadline.Token;
+                PreviewWindow? board = null;
                 if (await PollAsync(() => Task.FromResult(Origin(rootCore.Source) == Workbench ? rootCore : null), 7500, cancellation) is not null)
                 {
                     _workbenchCard = await LinkAsync(rootCore, Workbench, "inspect-television", cancellation);
@@ -67,7 +71,7 @@ internal static class TvbRouteProbe
                     var clicked = await PollAsync(() => LinkAsync(rootCore, Workbench, "dashboard", cancellation), 4200, cancellation);
                     if (clicked is not null)
                     {
-                        var board = await PollAsync(() => Task.FromResult(
+                        board = await PollAsync(() => Task.FromResult(
                             root.LastOpenedWindow is { CurrentCore: { } core } && Origin(core.Source) == Dashboard
                                 ? root.LastOpenedWindow : null), 7200, cancellation);
                         if (board?.CurrentCore is { } dashboardCore)
@@ -93,9 +97,16 @@ internal static class TvbRouteProbe
                 }
                 else _fromCard = new ProviderResult("workbench-unavailable");
 
-                _stage = "direct-jade";
+                _stage = "dashboard-home-fixture";
+                _dashboardHomeFixture = await ProbeDashboardHomeAsync(board, cancellation);
+
+                _stage = "bare-direct-jade";
                 var direct = await root.OpenDiagnosticWindowAsync(Jade).WaitAsync(cancellation);
-                _direct = await InspectAsync(direct, true, 12500, cancellation);
+                _direct = await InspectAsync(direct, true, 9500, cancellation);
+
+                _stage = "home-control";
+                var home = await root.OpenDiagnosticWindowAsync(HomeControl).WaitAsync(cancellation);
+                _homeControl = await InspectAsync(home, true, 6200, cancellation);
                 _stage = "complete";
             }
             catch (Exception error)
@@ -111,13 +122,30 @@ internal static class TvbRouteProbe
                     workbenchCard = _workbenchCard,
                     dashboardCard = _dashboardCard,
                     fromCard = _fromCard,
+                    dashboardHomeFixture = _dashboardHomeFixture,
                     direct = _direct,
+                    homeControl = _homeControl,
                     error = _error,
                     navigation = _events
                 }, Json));
                 Application.Exit();
             }
         }
+    }
+
+    private static async Task<ProviderResult> ProbeDashboardHomeAsync(PreviewWindow? board, CancellationToken cancellation)
+    {
+        if (board?.CurrentCore is not { } dashboardCore)
+            return new ProviderResult("dashboard-target-unavailable");
+        if (Origin(dashboardCore.Source) != Dashboard)
+            return new ProviderResult("dashboard-origin-changed");
+
+        var previous = board.LastOpenedWindow;
+        if (await ReadScriptAsync(dashboardCore, DashboardHomeFixtureScript, cancellation) is null)
+            return new ProviderResult("fixture-click-unavailable");
+        var popup = await PollAsync(() => Task.FromResult(board.LastOpenedWindow is { CurrentCore: { } core } candidate &&
+            candidate != previous && ProviderRoute(core.Source) is not null ? candidate : null), 6200, cancellation);
+        return popup is null ? new ProviderResult("provider-target-unavailable") : await InspectAsync(popup, true, 6500, cancellation);
     }
 
     private static async Task<ProviderResult> InspectAsync(PreviewWindow window, bool separateWindow, int milliseconds, CancellationToken cancellation)
@@ -193,13 +221,33 @@ internal static class TvbRouteProbe
         var origin = Origin(address);
         if (origin is not ("https://www.mytvsuper.com" or "https://mytvsuper.com"))
             return null;
-        var path = new Uri(address!).AbsolutePath.TrimEnd('/');
-        return origin + (path switch
+        var parts = new Uri(address!).AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+            return origin + "/";
+
+        var language = parts[0].ToLowerInvariant() is "en" or "sc" or "tc" ? parts[0].ToLowerInvariant() : null;
+        var start = language is null ? 0 : 1;
+        var prefix = language is null ? origin : $"{origin}/{language}";
+        var segment = parts.ElementAtOrDefault(start)?.ToLowerInvariant();
+        var token = parts.ElementAtOrDefault(start + 1);
+        var slug = parts.ElementAtOrDefault(start + 2);
+        if (segment is "geo" or "geoblock" or "geo-block" or "geo-restriction" or "region" or "region-blocked" or
+            "out-of-region" or "not-in-region" or "not-available" or "outside-hong-kong" or "area-restriction" or "overseas")
+            return prefix + "/[geo-or-region]";
+        return prefix + (segment switch
         {
-            "" => "/",
-            "/tc/home" or "/tc/live" or "/tc/live/81" => path,
-            "/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0" => path + "/",
-            _ => "/[other]"
+            null => "/",
+            "home" => "/home",
+            "live" when token == "81" && slug is null => "/live/81",
+            "live" when token == "81" && string.Equals(slug, "%E7%BF%A1%E7%BF%A0%E5%8F%B0", StringComparison.OrdinalIgnoreCase)
+                => "/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/",
+            "live" when token == "81" => "/live/81/[other-slug]",
+            "live" when token is not null => "/live/[other-channel]",
+            "live" => "/live",
+            "movie" or "movies" or "vod" or "program" or "programme" or "video" => "/[other-media]",
+            "error" or "404" or "maintenance" or "unavailable" or "service-unavailable" => "/[error-page]",
+            "login" or "signin" or "register" or "account" => "/[account-page]",
+            _ => "/[other-non-media]"
         });
     }
 
@@ -238,12 +286,30 @@ internal static class TvbRouteProbe
         }
         """;
 
+    private const string DashboardHomeFixtureScript = """
+        (() => {
+          if (location.origin !== 'https://nav.titanyung.top') return null;
+          const fixture = document.createElement('a');
+          fixture.href = 'https://www.mytvsuper.com/tc/home/';
+          fixture.target = '_blank';
+          fixture.rel = 'noopener';
+          fixture.hidden = true;
+          (document.body ?? document.documentElement).append(fixture);
+          try { fixture.click(); } finally { fixture.remove(); }
+          return {clicked: true};
+        })()
+        """;
+
     private const string ProviderScript = """
         (() => {
           if (location.protocol !== 'https:' || !['www.mytvsuper.com','mytvsuper.com'].includes(location.hostname)) return null;
           const text = document.body?.innerText ?? '';
+          const title = (document.title ?? '').trim().slice(0, 160);
+          const titleClass = /翡翠[台臺]|\bjade(?:\s+channel)?\b/i.test(title) ? 'jade' :
+            /主[頁页]|首[頁页]|\bhome(?:page)?\b/i.test(title) ? 'home' : 'other';
           const videos = [...document.querySelectorAll('video')];
           return {
+            titleClass,
             ready: document.readyState === 'complete',
             videoElements: videos.length,
             playing: videos.some(video => !video.paused && video.currentTime > 2 && video.readyState >= 2),
