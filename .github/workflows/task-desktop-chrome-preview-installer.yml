@@ -1,0 +1,46 @@
+name: Task Desktop Chrome preview installer validation
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths:
+      - '.github/workflows/task-desktop-chrome-preview-installer.yml'
+      - 'release/task-desktop/windows-chrome-preview-validation.cjs'
+      - 'release/task-desktop/preview-validation/**'
+permissions:
+  contents: read
+jobs:
+  install-and-launch:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Check out the isolated validation branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install the exact preview package and launch real Chrome
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:LOCALAPPDATA 'Titanyung Task Chrome Preview'
+          $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          $signature = Get-AuthenticodeSignature -FilePath $chrome
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Google LLC') { throw 'Expected a valid Google Chrome executable' }
+          $env:TASK_CHROME = $chrome
+          $env:TASK_CHROME_PREVIEW_PROFILE = Join-Path $base 'ChromeProfile'
+          $env:TASK_CHROME_PREVIEW_INSTALL = Join-Path $env:LOCALAPPDATA 'Programs\Titanyung Task Chrome Preview'
+          $installer = Join-Path $PWD 'release/task-desktop/preview-validation/Titanyung-Task-Chrome-Preview-Setup.exe'
+          $expected = (Get-Content (Join-Path (Split-Path $installer) 'installer.sha256')).Trim()
+          $hash = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
+          if ($hash -ne $expected) { throw 'Incorrect preview installer hash' }
+          $process = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Preview installer failed' }
+          $uninstaller = Join-Path $env:TASK_CHROME_PREVIEW_INSTALL 'Uninstall Titanyung Task Chrome Preview.exe'
+          if (-not (Test-Path -LiteralPath $uninstaller)) { throw 'Preview uninstaller missing' }
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          if (-not (Test-Path -LiteralPath (Join-Path $desktop '任务管理系统 Chrome 预览.lnk'))) { throw 'Preview desktop shortcut missing' }
+          node --experimental-websocket release/task-desktop/windows-chrome-preview-validation.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $env:TASK_CHROME_PREVIEW_INSTALL 'preview.html'))) { throw 'Preview did not uninstall' }
+          if (-not (Test-Path -LiteralPath $env:TASK_CHROME_PREVIEW_PROFILE)) { throw 'Preview uninstaller removed the Chrome profile' }
+          Write-Output "Verified installed launcher, standalone navigation and uninstall for SHA-256 $hash"
