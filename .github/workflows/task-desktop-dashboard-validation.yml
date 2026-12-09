@@ -1,0 +1,55 @@
+name: Compare dashboard in the delivered Windows preview and Chrome
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths:
+      - '.github/workflows/task-desktop-dashboard-validation.yml'
+      - 'release/task-desktop/dashboard-validation.cjs'
+permissions:
+  actions: read
+  contents: read
+jobs:
+  dashboard:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install the hash-verified 3.1.3 preview on an isolated Windows account
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'preview-artifact'
+          gh run download 48234544747 --repo $env:GITHUB_REPOSITORY --name Titanyung-Task-WebView2-Preview-windows-x64 --dir $folder
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Join-Path $folder 'Titanyung-Task-WebView2-Preview-Setup-3.1.3-windows-x64.exe'
+          if ((Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant() -ne 'd56ac203d413b5786b7e1c778c4ac7d1e5ad37b959288601d42e685c119d970b') {
+            throw 'Unexpected installer'
+          }
+          $installer = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Installer failed with exit code $($installer.ExitCode)" }
+      - name: Check real dashboard rendering and API outcomes
+        shell: pwsh
+        run: |
+          $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          $sig = Get-AuthenticodeSignature -LiteralPath $chrome
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Google LLC') { throw 'Expected the installed Google Chrome' }
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright-core@1.65.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binding = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $binding.Start()
+          $port = $binding.LocalEndpoint.Port
+          $binding.Stop()
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"
+          $env:TASK_WEBVIEW2_LOCAL_CDP = "http://127.0.0.1:$port"
+          $env:TASK_CHROME = $chrome
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Titanyung Task WebView2 Preview\TaskWebView2Preview.exe'
+          $process = Start-Process -FilePath $app -PassThru
+          try {
+            node release/task-desktop/dashboard-validation.cjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if (-not $process.HasExited) { $null = $process.CloseMainWindow() }
+          }
