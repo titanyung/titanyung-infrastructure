@@ -1,0 +1,17 @@
+name: Verify native uninstall from a checked temporary file
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths: ['.github/workflows/task-desktop-legacy-temp-silent.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: ./release/task-desktop/legacy-clean-uninstall-validation/verify-temp-launch.ps1
