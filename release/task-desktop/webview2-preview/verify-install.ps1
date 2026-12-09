@@ -1,5 +1,9 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Setup)
+param(
+    [Parameter(Mandatory)][string]$Setup,
+    [string]$PreviousSetup,
+    [string]$ExpectedVersion
+)
 
 $ErrorActionPreference = 'Stop'
 $Setup = (Resolve-Path -LiteralPath $Setup).Path
@@ -42,6 +46,19 @@ function Assert-Shortcut {
     if (-not (Test-Path -LiteralPath $actual -PathType Leaf)) { throw "Shortcut target does not exist at '$actual'" }
 }
 
+function Remove-PreviewAndWait {
+    Invoke-CheckedProcess $uninstaller '/S' 90000
+    # The NSIS child cleans shortcuts and registry entries after removing the original executable.
+    $entries = @($app, $uninstaller, $desktopLink, $startLink, $removeLink, $arp)
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $remaining = @($entries | Where-Object { Test-Path -LiteralPath $_ })
+    while ($remaining.Count -gt 0 -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+        $remaining = @($entries | Where-Object { Test-Path -LiteralPath $_ })
+    }
+    if ($remaining.Count -gt 0) { throw "Uninstall left these items: $($remaining -join ', ')" }
+}
+
 foreach ($path in @($installDir, $profile, $desktopLink, $startLink, $removeLink, $arp)) {
     if (Test-Path -LiteralPath $path) { throw "The installer check needs a fresh Windows user. Found $path" }
 }
@@ -59,6 +76,9 @@ Assert-Shortcut $desktopLink $app
 Assert-Shortcut $startLink $app
 Assert-Shortcut $removeLink $uninstaller
 if (-not (Test-Path -LiteralPath $arp)) { throw 'Missing preview entry in Apps & features' }
+if ($ExpectedVersion -and (Get-ItemProperty -LiteralPath $arp).DisplayVersion -ne $ExpectedVersion) {
+    throw "Installed preview version is not $ExpectedVersion"
+}
 
 $env:TASK_WEBVIEW2_SMOKE_REPORT = Join-Path $env:RUNNER_TEMP "task-webview2-smoke-$([guid]::NewGuid()).json"
 $smoke = $null
@@ -71,7 +91,7 @@ try {
     }
 }
 if (-not $smoke.passed -or -not $smoke.runtimeVersion) { throw 'Installed app smoke test did not pass' }
-foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'popupEmbedded', 'nativeBackNavigation', 'reloadNavigation', 'directTelevisionNavigation', 'workbenchInSameWindow')) {
+foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'linksOpenInNewWindow', 'scriptPopupOpensInNewWindow', 'nativeBackNavigation', 'reloadNavigation', 'directTelevisionNavigation', 'workbenchWindowPreserved', 'narrowChromeFits')) {
     if ($smoke.checks.$check -ne $true) { throw "Missing installed app check $check" }
 }
 
@@ -110,18 +130,21 @@ Assert-Shortcut $desktopLink $app
 if ((Get-FileHash -LiteralPath $app).Hash -ne $before) { throw 'Reinstall changed the app executable' }
 if ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -ne 'preserve this profile') { throw 'Reinstall lost the app profile' }
 
-Invoke-CheckedProcess $uninstaller '/S' 90000
-
-# NSIS moves the running uninstaller to a temporary child. Program files can disappear before it cleans up the shortcuts and registry.
-$installedEntries = @($app, $uninstaller, $desktopLink, $startLink, $removeLink, $arp)
-$deadline = [DateTime]::UtcNow.AddSeconds(45)
-$remaining = @($installedEntries | Where-Object { Test-Path -LiteralPath $_ })
-while ($remaining.Count -gt 0 -and [DateTime]::UtcNow -lt $deadline) {
-    Start-Sleep -Milliseconds 250
-    $remaining = @($installedEntries | Where-Object { Test-Path -LiteralPath $_ })
-}
-if ($remaining.Count -gt 0) { throw "Uninstall left these items: $($remaining -join ', ')" }
+Remove-PreviewAndWait
 if ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -ne 'preserve this profile') { throw 'Uninstall lost the app profile' }
+
+if ($PreviousSetup) {
+    Invoke-CheckedProcess (Resolve-Path -LiteralPath $PreviousSetup).Path '/S' 180000
+    $previousApp = (Get-FileHash -LiteralPath $app).Hash
+    if ($previousApp -eq $before) { throw 'Expected a different prior app executable for the upgrade check' }
+    Invoke-CheckedProcess $Setup '/S' 180000
+    Assert-Shortcut $desktopLink $app
+    if ((Get-FileHash -LiteralPath $app).Hash -ne $before) { throw 'Upgrade failed to install the verified new executable' }
+    if ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -ne 'preserve this profile') { throw 'Upgrade lost the existing WebView2 profile' }
+    Remove-PreviewAndWait
+    Write-Output 'VERIFIED Upgrade from the previous preview and preserved its WebView2 profile'
+}
+
 $productionAfter = @($productionPaths | ForEach-Object { Test-Path -LiteralPath $_ })
 if (Compare-Object $productionBefore $productionAfter -SyncWindow 0) { throw 'Preview touched a production app path' }
 Write-Output 'VERIFIED Fresh install, shortcuts, embedded WebView2, running-app detection, reinstall, uninstall and profile preservation'

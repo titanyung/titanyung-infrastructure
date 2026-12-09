@@ -7,75 +7,134 @@ internal sealed class PreviewWindow : Form
 {
     private const string Workbench = "https://task.titanyung.top/";
     private const string Television = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
-    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
-    private readonly ToolStripLabel _site = new();
-    private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
-    private readonly ToolStripButton _back;
-    private readonly ToolStripButton _forward;
-    private readonly ToolStripButton _reload;
-    private readonly ToolStripButton _home;
-    private readonly ToolStripButton _television;
-    private readonly ToolStripButton _close;
+    private readonly PreviewWindow _workspace;
     private readonly SmokeTest? _smoke;
+    private readonly string _defaultPageTitle;
+    private readonly WebView2 _view;
+    private readonly Panel _contentHost;
+    private readonly NavigationChrome _chrome;
+    private readonly List<PreviewWindow> _secondaryWindows = [];
     private CoreWebView2Environment? _environment;
-    private BrowserTab? _workbenchTab;
-    private BrowserTab? _televisionTab;
+    private PreviewWindow? _televisionWindow;
+    private PreviewWindow? _lastOpenedWindow;
+    private string _status = "正在初始化 WebView2…";
+    private ulong _navigationId;
+    private bool _ready;
     private bool _closing;
     private bool _openingTelevision;
+    private bool _endSession;
 
-    public PreviewWindow(SmokeTest? smoke = null)
+    public PreviewWindow(SmokeTest? smoke = null) : this(null, smoke, "任务工作台")
     {
+        Shown += async (_, _) => await StartAsync();
+    }
+
+    private PreviewWindow(PreviewWindow? workspace, SmokeTest? smoke, string pageTitle)
+    {
+        _workspace = workspace ?? this;
         _smoke = smoke;
-        Text = "Titanyung Task · WebView2 预览";
+        _defaultPageTitle = pageTitle;
+        Text = pageTitle + " · Titanyung Task";
+        Name = IsWorkspace ? "TaskWorkbenchWindow" : "TaskBrowserWindow";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(1260, 820);
+        ClientSize = new Size(1160, 736);
         MinimumSize = new Size(620, 450);
         ShowInTaskbar = smoke is null;
 
-        _back = MakeButton("返回", (_, _) => GoBack());
-        _forward = MakeButton("前进", (_, _) => GoForward());
-        _reload = MakeButton("刷新", (_, _) => Reload());
-        _home = MakeButton("任务工作台", (_, _) => OpenWorkbench());
-        _television = MakeButton("TVB 翡翠台", async (_, _) => await OpenTelevisionAsync());
-        _close = MakeButton("关闭标签页", (_, _) => CloseActiveTab());
-        var toolbar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Fill };
-        toolbar.Items.AddRange([_back, _forward, _reload, new ToolStripSeparator(), _home, _television,
-            new ToolStripSeparator(), _close, new ToolStripSeparator(), _site]);
-        var statusBar = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false };
-        statusBar.Items.Add(_status);
-
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(toolbar, 0, 0);
-        layout.Controls.Add(_tabs, 0, 1);
-        layout.Controls.Add(statusBar, 0, 2);
-        Controls.Add(layout);
-
-        _tabs.SelectedIndexChanged += (_, _) => UpdateToolbar();
-        Shown += async (_, _) => await StartAsync();
-        FormClosing += (_, _) => _closing = true;
-        UpdateToolbar();
+        _view = new WebView2
+        {
+            Name = "EmbeddedWebView",
+            Dock = DockStyle.Fill,
+            DefaultBackgroundColor = PreviewTheme.Window
+        };
+        _contentHost = new Panel
+        {
+            Name = "WebContent",
+            Dock = DockStyle.Fill,
+            BackColor = PreviewTheme.Window
+        };
+        _contentHost.Controls.Add(_view);
+        _chrome = new NavigationChrome(GoBack, GoForward, Reload, OpenWorkbench, OpenTelevisionAsync);
+        Controls.Add(_contentHost);
+        Controls.Add(_chrome);
+        UpdateChrome();
     }
 
-    private static ToolStripButton MakeButton(string label, EventHandler click)
+    private bool IsWorkspace => _workspace == this;
+    internal CoreWebView2? CurrentCore => _view.CoreWebView2;
+    internal PreviewWindow? LastOpenedWindow => _lastOpenedWindow;
+    internal PreviewWindow? TelevisionWindow => _workspace._televisionWindow;
+    internal int BrowserWindowCount => 1 + _workspace._secondaryWindows.Count;
+    internal int NavigationChromeHeight => _chrome.Height;
+    internal Rectangle ActiveContentBounds => _contentHost.Bounds;
+
+    protected override void OnHandleCreated(EventArgs e)
     {
-        var button = new ToolStripButton(label) { DisplayStyle = ToolStripItemDisplayStyle.Text };
-        button.Click += click;
-        return button;
+        base.OnHandleCreated(e);
+        PreviewTheme.ApplyTitleBar(this);
     }
 
-    private BrowserTab? ActiveTab => _tabs.SelectedTab?.Tag as BrowserTab;
-    private CoreWebView2? ActiveCore => ActiveTab?.View.CoreWebView2;
-    internal CoreWebView2? CurrentCore => ActiveCore;
-    internal int BrowserTabCount => _tabs.TabCount;
+    protected override void OnSystemColorsChanged(EventArgs e)
+    {
+        base.OnSystemColorsChanged(e);
+        PreviewTheme.ApplyTitleBar(this);
+        if (_chrome is null)
+            return;
+        _chrome.ApplyPalette();
+        _contentHost.BackColor = PreviewTheme.Window;
+        _view.DefaultBackgroundColor = PreviewTheme.Window;
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (e.Cancel)
+            return;
+
+        if (IsWorkspace && !_endSession && e.CloseReason == CloseReason.UserClosing &&
+            _secondaryWindows.Count > 0)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+
+        _closing = true;
+        if (IsWorkspace)
+        {
+            foreach (var window in _secondaryWindows.ToArray())
+                window.Close();
+        }
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        switch (keyData)
+        {
+            case Keys.Alt | Keys.Left:
+                GoBack();
+                return true;
+            case Keys.Alt | Keys.Right:
+                GoForward();
+                return true;
+            case Keys.F5:
+            case Keys.Control | Keys.R:
+                Reload();
+                return true;
+            case Keys.Alt | Keys.Home:
+                OpenWorkbench();
+                return true;
+            case Keys.Control | Keys.W when !IsWorkspace:
+                Close();
+                return true;
+            default:
+                return base.ProcessCmdKey(ref msg, keyData);
+        }
+    }
 
     private async Task StartAsync()
     {
-        _status.Text = "正在初始化 WebView2…";
         try
         {
             var profile = _smoke?.ProfilePath ?? Path.Combine(
@@ -84,19 +143,16 @@ internal sealed class PreviewWindow : Form
                 "WebView2Profile");
             Directory.CreateDirectory(profile);
             var options = new CoreWebView2EnvironmentOptions { ReleaseChannels = CoreWebView2ReleaseChannels.Stable };
-            _environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
+            var environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
             if (_closing)
                 return;
 
-            _workbenchTab = await CreateTabAsync("任务工作台");
-            if (_closing)
-                return;
-            SelectTab(_workbenchTab);
-            _workbenchTab.Core.Navigate(_smoke?.WorkbenchAddress ?? Workbench);
+            var core = await InitializeBrowserAsync(environment);
+            core.Navigate(_smoke?.WorkbenchAddress ?? Workbench);
             if (_smoke is not null)
             {
-                await _smoke.RunAsync(this, _environment.BrowserVersionString);
-                Close();
+                await _smoke.RunAsync(this, environment.BrowserVersionString);
+                EndSession();
             }
         }
         catch (Exception exception)
@@ -106,43 +162,32 @@ internal sealed class PreviewWindow : Form
             if (_smoke is not null)
             {
                 _smoke.Report.Error = SmokeReport.ErrorName(exception);
-                Close();
+                EndSession();
                 return;
             }
 
-            _status.Text = exception is WebView2RuntimeNotFoundException
-                ? "找不到 Microsoft Edge WebView2 Runtime。请安装 Evergreen Runtime 后重新启动。"
-                : "无法启动 WebView2。请重新打开预览版。";
-            UpdateToolbar();
+            SetStatus(exception is WebView2RuntimeNotFoundException
+                ? "找不到 WebView2 Runtime。请安装 Evergreen Runtime 后重新启动。"
+                : "无法启动 WebView2。请重新打开预览版。");
         }
     }
 
-    private async Task<BrowserTab> CreateTabAsync(string title)
+    private async Task<CoreWebView2> InitializeBrowserAsync(CoreWebView2Environment environment)
     {
-        var page = new TabPage(title);
-        var view = new WebView2 { Dock = DockStyle.Fill };
-        var tab = new BrowserTab(page, view, title);
-        page.Tag = tab;
-        page.Controls.Add(view);
-        _tabs.TabPages.Add(page);
-        try
-        {
-            await view.EnsureCoreWebView2Async(_environment);
-            if (_closing || view.IsDisposed)
-                throw new OperationCanceledException();
-            ConfigureTab(tab);
-            return tab;
-        }
-        catch
-        {
-            CloseTab(tab, allowWorkbench: true);
-            throw;
-        }
+        _environment = environment;
+        await _view.EnsureCoreWebView2Async(environment);
+        if (_closing || IsDisposed)
+            throw new OperationCanceledException();
+
+        var core = CurrentCore!;
+        ConfigureBrowser(core);
+        _ready = true;
+        UpdateChrome();
+        return core;
     }
 
-    private void ConfigureTab(BrowserTab tab)
+    private void ConfigureBrowser(CoreWebView2 core)
     {
-        var core = tab.Core;
         core.Settings.IsWebMessageEnabled = false;
         core.Settings.AreHostObjectsAllowed = false;
         core.NavigationStarting += (_, args) =>
@@ -152,7 +197,8 @@ internal sealed class PreviewWindow : Form
                 args.Cancel = true;
                 return;
             }
-            SetTabStatus(tab, "正在加载…");
+            _navigationId = args.NavigationId;
+            SetStatus("正在加载…");
         };
         core.FrameNavigationStarting += (_, args) =>
         {
@@ -160,25 +206,20 @@ internal sealed class PreviewWindow : Form
                 args.Cancel = true;
         };
         core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
-        core.SourceChanged += (_, _) => { if (ActiveTab == tab) UpdateToolbar(); };
-        core.HistoryChanged += (_, _) => { if (ActiveTab == tab) UpdateToolbar(); };
+        core.SourceChanged += (_, _) => UpdateChrome();
+        core.HistoryChanged += (_, _) => UpdateChrome();
         core.NavigationCompleted += (_, args) =>
         {
-            if (args.IsSuccess)
-                SetTabStatus(tab, "");
-            else if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                SetTabStatus(tab, "网页加载失败，可刷新重试。");
-            if (ActiveTab == tab)
-                UpdateToolbar();
+            if (args.NavigationId != _navigationId)
+                return;
+            SetStatus(args.IsSuccess || args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled
+                ? ""
+                : "网页加载失败，可刷新重试。");
         };
-        core.DocumentTitleChanged += (_, _) =>
-        {
-            var title = new string(core.DocumentTitle.Where(character => !char.IsControl(character)).Take(42).ToArray());
-            tab.Page.Text = string.IsNullOrWhiteSpace(title) ? tab.DefaultTitle : title;
-        };
-        core.NewWindowRequested += (_, args) => OpenPopupAsync(tab, args);
-        core.WindowCloseRequested += (_, _) => CloseTab(tab);
-        core.BasicAuthenticationRequested += (_, args) => AuthenticateAsync(tab, args);
+        core.DocumentTitleChanged += (_, _) => UpdateChrome();
+        core.NewWindowRequested += (_, args) => OpenPopupAsync(args);
+        core.WindowCloseRequested += (_, _) => { if (!IsWorkspace) Close(); };
+        core.BasicAuthenticationRequested += (_, args) => AuthenticateAsync(args);
         _smoke?.ConfigureFixtureControl(core);
     }
 
@@ -197,37 +238,41 @@ internal sealed class PreviewWindow : Form
         address == "about:blank" ||
         (TryWebAddress(address, out var uri) && (_smoke is null || _smoke.IsFixtureUri(uri!)));
 
-    private async void OpenPopupAsync(BrowserTab opener, CoreWebView2NewWindowRequestedEventArgs args)
+    private async void OpenPopupAsync(CoreWebView2NewWindowRequestedEventArgs args)
     {
         args.Handled = true;
-        if (_closing || opener.View.IsDisposed || !IsAllowedNavigation(args.Uri))
+        var environment = _environment;
+        if (environment is null || _closing || _workspace._closing || !IsAllowedNavigation(args.Uri))
             return;
 
         var deferral = args.GetDeferral();
-        BrowserTab? popup = null;
+        PreviewWindow? popup = null;
         try
         {
-            popup = await CreateTabAsync("网页");
-            if (_closing || opener.View.IsDisposed || popup.View.IsDisposed)
+            popup = ShowSecondaryWindow("网页");
+            var core = await popup.InitializeBrowserAsync(environment);
+            if (_closing || _workspace._closing)
                 return;
-            args.NewWindow = popup.Core;
-            SelectTab(popup);
+
+            args.NewWindow = core;
+            _lastOpenedWindow = popup;
+            popup.BringForward();
             popup = null;
         }
         catch (Exception)
         {
             if (!_closing)
-                SetTabStatus(opener, "无法打开此网页。");
+                SetStatus("无法打开此网页。");
         }
         finally
         {
-            if (popup is not null)
-                CloseTab(popup);
+            if (popup is not null && !popup.IsDisposed)
+                popup.Close();
             deferral.Complete();
         }
     }
 
-    private async void AuthenticateAsync(BrowserTab tab, CoreWebView2BasicAuthenticationRequestedEventArgs args)
+    private async void AuthenticateAsync(CoreWebView2BasicAuthenticationRequestedEventArgs args)
     {
         args.Cancel = true;
         if (_closing || !TryWebAddress(args.Uri, out var uri) || uri!.Scheme != Uri.UriSchemeHttps)
@@ -238,7 +283,7 @@ internal sealed class PreviewWindow : Form
         {
             // WebView2 callbacks must return before WinForms enters a modal message loop.
             await Task.Yield();
-            if (_closing || tab.View.IsDisposed)
+            if (_closing || IsDisposed)
                 return;
 
             if (_smoke is not null)
@@ -247,7 +292,7 @@ internal sealed class PreviewWindow : Form
                 return;
             }
 
-            SelectTab(tab);
+            BringForward();
             using var dialog = new AuthenticationDialog(uri!);
             if (dialog.ShowDialog(this) == DialogResult.OK)
             {
@@ -259,7 +304,7 @@ internal sealed class PreviewWindow : Form
         catch (Exception)
         {
             if (!_closing)
-                SetTabStatus(tab, "网页验证无法完成。");
+                SetStatus("网页验证无法完成。");
         }
         finally
         {
@@ -269,106 +314,161 @@ internal sealed class PreviewWindow : Form
 
     internal void OpenWorkbench()
     {
-        if (_workbenchTab is null || _closing)
-            return;
-        SelectTab(_workbenchTab);
-        _workbenchTab.Core.Navigate(_smoke?.WorkbenchAddress ?? Workbench);
+        if (!_workspace._closing)
+            _workspace.BringForward();
     }
 
     internal async Task OpenTelevisionAsync()
     {
-        if (_environment is null || _closing || _openingTelevision)
+        var workspace = _workspace;
+        var environment = workspace._environment;
+        if (environment is null || _closing || workspace._closing || workspace._openingTelevision)
             return;
-        _openingTelevision = true;
-        _television.Enabled = false;
+        if (workspace._televisionWindow is { IsDisposed: false } existing)
+        {
+            existing.BringForward();
+            return;
+        }
+
+        workspace._openingTelevision = true;
+        workspace.UpdateWindowActions();
+        PreviewWindow? television = null;
         try
         {
-            if (_televisionTab is null)
-                _televisionTab = await CreateTabAsync("TVB 翡翠台");
-            if (!_closing)
-            {
-                SelectTab(_televisionTab);
-                _televisionTab.Core.Navigate(_smoke?.TelevisionAddress ?? Television);
-            }
+            television = ShowSecondaryWindow("TVB 翡翠台");
+            var core = await television.InitializeBrowserAsync(environment);
+            if (workspace._closing)
+                return;
+            core.Navigate(_smoke?.TelevisionAddress ?? Television);
+            workspace._televisionWindow = television;
+            _lastOpenedWindow = television;
+            television.BringForward();
+            television = null;
         }
         catch
         {
             if (_smoke is not null)
                 throw;
-            if (ActiveTab is { } tab && !_closing)
-                SetTabStatus(tab, "无法打开 TVB 直播网页。");
+            if (!_closing)
+                SetStatus("无法打开 TVB 直播网页。");
         }
         finally
         {
-            _openingTelevision = false;
-            if (!_closing)
-                UpdateToolbar();
+            if (television is not null && !television.IsDisposed)
+                television.Close();
+            workspace._openingTelevision = false;
+            if (!workspace._closing)
+                workspace.UpdateWindowActions();
         }
     }
 
-    private void SelectTab(BrowserTab tab)
+    private PreviewWindow ShowSecondaryWindow(string title)
     {
-        _tabs.SelectedTab = tab.Page;
-        UpdateToolbar();
+        var window = new PreviewWindow(_workspace, _smoke, title);
+        var area = Screen.FromControl(this).WorkingArea;
+        // Offset the new native window so the opener remains easy to select.
+        window.StartPosition = FormStartPosition.Manual;
+        window.ClientSize = new Size(
+            Math.Min(window.ClientSize.Width, Math.Max(600, area.Width - 70)),
+            Math.Min(window.ClientSize.Height, Math.Max(420, area.Height - 95)));
+        window.Location = new Point(
+            Math.Max(area.Left, Math.Min(Left + 26, area.Right - window.Width)),
+            Math.Max(area.Top, Math.Min(Top + 26, area.Bottom - window.Height)));
+
+        _workspace._secondaryWindows.Add(window);
+        window.FormClosed += (_, _) =>
+        {
+            _workspace._secondaryWindows.Remove(window);
+            if (_workspace._televisionWindow == window)
+                _workspace._televisionWindow = null;
+            if (_lastOpenedWindow == window)
+                _lastOpenedWindow = null;
+            _workspace.EndHiddenSessionWhenIdle();
+        };
+        try
+        {
+            window.Show();
+            return window;
+        }
+        catch
+        {
+            _workspace._secondaryWindows.Remove(window);
+            window.Dispose();
+            throw;
+        }
     }
 
-    private void CloseActiveTab()
+    private void BringForward()
     {
-        if (ActiveTab is { } tab)
-            CloseTab(tab);
-    }
-
-    private void CloseTab(BrowserTab tab, bool allowWorkbench = false)
-    {
-        if ((!allowWorkbench && tab == _workbenchTab) || tab.Page.IsDisposed)
+        if (IsDisposed || _closing)
             return;
-        if (tab == _televisionTab)
-            _televisionTab = null;
-        _tabs.TabPages.Remove(tab.Page);
-        tab.Page.Dispose();
-        if (!_closing)
-            UpdateToolbar();
+        if (!Visible)
+            Show();
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    private void EndHiddenSessionWhenIdle()
+    {
+        if (_closing || Visible || _secondaryWindows.Count != 0)
+            return;
+
+        BeginInvoke(() =>
+        {
+            if (!_closing && !Visible && _secondaryWindows.Count == 0)
+                EndSession();
+        });
+    }
+
+    private void EndSession()
+    {
+        _endSession = true;
+        Close();
     }
 
     internal void GoBack()
     {
-        if (ActiveCore is { CanGoBack: true } core)
+        if (CurrentCore is { CanGoBack: true } core)
             core.GoBack();
     }
 
     private void GoForward()
     {
-        if (ActiveCore is { CanGoForward: true } core)
+        if (CurrentCore is { CanGoForward: true } core)
             core.GoForward();
     }
 
-    internal void Reload() => ActiveCore?.Reload();
+    internal void Reload() => CurrentCore?.Reload();
 
-    private void UpdateToolbar()
+    private void UpdateWindowActions()
     {
-        var tab = ActiveTab;
-        var core = ActiveCore;
-        _back.Enabled = core?.CanGoBack == true;
-        _forward.Enabled = core?.CanGoForward == true;
-        _reload.Enabled = core is not null;
-        _home.Enabled = _workbenchTab is not null;
-        _television.Enabled = _workbenchTab is not null && !_openingTelevision;
-        _close.Enabled = tab is not null && tab != _workbenchTab;
-        _site.Text = core is not null && TryWebAddress(core.Source, out var uri) ? DisplayHost(uri!) : "";
-        if (tab is not null)
-            _status.Text = tab.StatusText;
+        UpdateChrome();
+        foreach (var window in _secondaryWindows)
+            window.UpdateChrome();
     }
 
-    private void SetTabStatus(BrowserTab tab, string message)
+    private void UpdateChrome()
     {
-        tab.StatusText = message;
-        if (ActiveTab == tab)
-            _status.Text = message;
+        if (_closing || IsDisposed)
+            return;
+        var core = CurrentCore;
+        _chrome.SetState(core?.CanGoBack == true, core?.CanGoForward == true, _ready,
+            _workspace._ready, _workspace._ready && !_workspace._openingTelevision);
+        var title = core is null ? "" : new string(core.DocumentTitle
+            .Where(character => !char.IsControl(character)).Take(72).ToArray());
+        if (string.IsNullOrWhiteSpace(title))
+            title = _defaultPageTitle;
+        var origin = core is not null && TryWebAddress(core.Source, out var uri)
+            ? $"{uri!.Scheme}://{DisplayHost(uri)}"
+            : "";
+        _chrome.SetPage(title, origin, _status);
+        Text = title + " · Titanyung Task";
     }
 
-    private sealed record BrowserTab(TabPage Page, WebView2 View, string DefaultTitle)
+    private void SetStatus(string message)
     {
-        public CoreWebView2 Core => View.CoreWebView2;
-        public string StatusText { get; set; } = "";
+        _status = message;
+        UpdateChrome();
     }
 }

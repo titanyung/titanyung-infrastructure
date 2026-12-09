@@ -29,11 +29,13 @@ internal sealed class SmokeChecks
     public bool ControlInitialized { get; set; }
     public bool SecureOrigin { get; set; }
     public bool WorkbenchAuthentication { get; set; }
-    public bool PopupEmbedded { get; set; }
+    public bool LinksOpenInNewWindow { get; set; }
+    public bool ScriptPopupOpensInNewWindow { get; set; }
     public bool NativeBackNavigation { get; set; }
     public bool ReloadNavigation { get; set; }
     public bool DirectTelevisionNavigation { get; set; }
-    public bool WorkbenchInSameWindow { get; set; }
+    public bool WorkbenchWindowPreserved { get; set; }
+    public bool NarrowChromeFits { get; set; }
 }
 
 internal sealed class SmokeDiagnostics
@@ -137,44 +139,70 @@ internal sealed class SmokeTest : IDisposable
             throw new InvalidOperationException("The workbench fixture is not a secure document.");
         Report.Checks.SecureOrigin = true;
 
-        Report.Stage = "embedded-popup";
+        Report.Stage = "link-opens-in-new-window";
         await ClickAsync(workbench, "television", cancellation);
-        var tv = await WaitForDocumentAsync(window, TelevisionAddress, "main-video", cancellation);
-        if (tv == workbench || window.BrowserTabCount != 2 || Application.OpenForms.Count != 1)
-            throw new InvalidOperationException("The new browsing context is not embedded in one app window.");
-        Report.Checks.PopupEmbedded = true;
+        var linkWindow = await WaitForWindowAsync(() => window.LastOpenedWindow, cancellation);
+        var tv = await WaitForDocumentAsync(linkWindow, TelevisionAddress, "main-video", cancellation);
+        if (linkWindow.Handle == window.Handle || tv == workbench || window.BrowserWindowCount != 2 || workbench.Source != WorkbenchAddress)
+            throw new InvalidOperationException("The workbench link did not leave its original page in a separate app window.");
+        Report.Checks.LinksOpenInNewWindow = true;
 
         Report.Stage = "back-navigation";
         await ClickAsync(tv, "next", cancellation);
-        await WaitForDocumentAsync(window, _fixture.Address("localhost", "/live/next"), "next-video", cancellation);
+        var nextPage = _fixture.Address("localhost", "/live/next");
+        await WaitForDocumentAsync(linkWindow, nextPage, "next-video", cancellation);
         if (!tv.CanGoBack)
             throw new InvalidOperationException("The embedded TV tab has no back history.");
-        window.GoBack();
-        var returned = await WaitForDocumentAsync(window, TelevisionAddress, "main-video", cancellation);
+        linkWindow.GoBack();
+        var returned = await WaitForDocumentAsync(linkWindow, TelevisionAddress, "main-video", cancellation);
         if (returned != tv)
             throw new InvalidOperationException("Back did not reuse the embedded TV tab.");
         Report.Checks.NativeBackNavigation = true;
 
         Report.Stage = "reload-navigation";
         var previousRequests = _fixture.MainTelevisionRequests;
-        window.Reload();
+        linkWindow.Reload();
         while (_fixture.MainTelevisionRequests == previousRequests)
             await Task.Delay(100, cancellation);
-        await WaitForDocumentAsync(window, TelevisionAddress, "main-video", cancellation);
+        await WaitForDocumentAsync(linkWindow, TelevisionAddress, "main-video", cancellation);
         Report.Checks.ReloadNavigation = true;
+
+        Report.Stage = "script-popup-opens-in-new-window";
+        await EvaluateWithGestureAsync(tv, $"window.open({JsonSerializer.Serialize(nextPage)}, '_blank')", cancellation);
+        var scriptWindow = await WaitForWindowAsync(() =>
+        {
+            var popup = linkWindow.LastOpenedWindow;
+            return popup == linkWindow ? null : popup;
+        }, cancellation);
+        await WaitForDocumentAsync(scriptWindow, nextPage, "next-video", cancellation);
+        if (scriptWindow == window || scriptWindow == linkWindow || window.BrowserWindowCount != 3 || tv.Source != TelevisionAddress)
+            throw new InvalidOperationException("A scripted popup did not open independently of its source page.");
+        Report.Checks.ScriptPopupOpensInNewWindow = true;
+        scriptWindow.Close();
+        linkWindow.Close();
 
         Report.Stage = "direct-television-navigation";
         await window.OpenTelevisionAsync().WaitAsync(cancellation);
-        await WaitForDocumentAsync(window, TelevisionAddress, "main-video", cancellation);
+        var televisionWindow = await WaitForWindowAsync(() => window.TelevisionWindow, cancellation);
+        await WaitForDocumentAsync(televisionWindow, TelevisionAddress, "main-video", cancellation);
+        if (window.BrowserWindowCount != 2 || workbench.Source != WorkbenchAddress)
+            throw new InvalidOperationException("The TVB action replaced the workbench or did not open its own window.");
         Report.Checks.DirectTelevisionNavigation = true;
 
         Report.Stage = "workbench-return";
-        var tabCount = window.BrowserTabCount;
-        window.OpenWorkbench();
+        window.Close();
+        if (window.Visible || window.IsDisposed || !televisionWindow.Visible)
+            throw new InvalidOperationException("Closing the workbench also affected the independent TVB window.");
+        televisionWindow.OpenWorkbench();
         var workbenchAgain = await WaitForDocumentAsync(window, WorkbenchAddress, "workbench", cancellation);
-        if (workbenchAgain != workbench || window.BrowserTabCount != tabCount || Application.OpenForms.Count != 1)
-            throw new InvalidOperationException("The workbench button did not reuse the workbench tab.");
-        Report.Checks.WorkbenchInSameWindow = true;
+        if (!window.Visible || workbenchAgain != workbench || window.BrowserWindowCount != 2 || televisionWindow.IsDisposed)
+            throw new InvalidOperationException("Returning to the workbench did not preserve both windows.");
+        Report.Checks.WorkbenchWindowPreserved = true;
+
+        Report.Stage = "window-layout";
+        await VerifyLayoutAsync(window, televisionWindow, cancellation);
+        Report.Checks.NarrowChromeFits = true;
+        televisionWindow.Close();
 
         Report.Stage = "complete";
         Report.Passed = true;
@@ -182,6 +210,16 @@ internal sealed class SmokeTest : IDisposable
 
     private static CoreWebView2 TaskCore(PreviewWindow window) =>
         window.CurrentCore ?? throw new InvalidOperationException("The native control was not initialized.");
+
+    private static async Task<PreviewWindow> WaitForWindowAsync(Func<PreviewWindow?> findWindow, CancellationToken cancellation)
+    {
+        while (true)
+        {
+            if (findWindow() is { Visible: true, IsDisposed: false } window)
+                return window;
+            await Task.Delay(100, cancellation);
+        }
+    }
 
     private static async Task<CoreWebView2> WaitForDocumentAsync(
         PreviewWindow window, string address, string marker, CancellationToken cancellation)
@@ -199,11 +237,57 @@ internal sealed class SmokeTest : IDisposable
         }
     }
 
-    private static async Task ClickAsync(CoreWebView2 core, string element, CancellationToken cancellation)
+    private static Task ClickAsync(CoreWebView2 core, string element, CancellationToken cancellation) =>
+        EvaluateWithGestureAsync(core, $"document.getElementById({JsonSerializer.Serialize(element)}).click()", cancellation);
+
+    private static async Task EvaluateWithGestureAsync(CoreWebView2 core, string expression, CancellationToken cancellation)
     {
-        var expression = $"document.getElementById({JsonSerializer.Serialize(element)}).click()";
         var arguments = JsonSerializer.Serialize(new { expression, userGesture = true });
         await core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", arguments).WaitAsync(cancellation);
+    }
+
+    private static async Task VerifyLayoutAsync(PreviewWindow workbench, PreviewWindow television, CancellationToken cancellation)
+    {
+        var captureDirectory = Environment.GetEnvironmentVariable("TASK_WEBVIEW2_SMOKE_CAPTURE_DIR");
+        var capture = !string.IsNullOrEmpty(captureDirectory) && Path.IsPathFullyQualified(captureDirectory);
+        if (capture)
+        {
+            Directory.CreateDirectory(captureDirectory!);
+            ArrangeWindow(workbench, 1160, 720);
+            await CaptureWindowAsync(workbench, Path.Combine(captureDirectory!, "WebView2-preview-workbench.png"), cancellation);
+        }
+
+        ArrangeWindow(television, 720, 520);
+        var content = television.ActiveContentBounds;
+        var chrome = television.NavigationChromeHeight;
+        var scale = television.DeviceDpi / 96.0;
+        if (chrome < 32 * scale || chrome > 110 * scale || content.Width < television.ClientSize.Width - 2 ||
+            content.Height < television.ClientSize.Height - chrome - 2)
+            throw new InvalidOperationException($"Compact chrome does not fit: {chrome}px header, {content.Width}x{content.Height}px content.");
+
+        if (capture)
+            await CaptureWindowAsync(television, Path.Combine(captureDirectory!, "WebView2-preview-secondary.png"), cancellation);
+    }
+
+    private static void ArrangeWindow(PreviewWindow window, int desiredWidth, int desiredHeight)
+    {
+        var area = Screen.FromControl(window).WorkingArea;
+        int width = Math.Min(desiredWidth, area.Width - 24);
+        int height = Math.Min(desiredHeight, area.Height - 24);
+        window.Bounds = new Rectangle(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height);
+        window.PerformLayout();
+    }
+
+    private static async Task CaptureWindowAsync(PreviewWindow window, string output, CancellationToken cancellation)
+    {
+        window.Activate();
+        window.BringToFront();
+        await Task.Delay(325, cancellation);
+        var bounds = window.Bounds;
+        using var image = new Bitmap(bounds.Width, bounds.Height);
+        using var graphics = Graphics.FromImage(image);
+        graphics.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+        image.Save(output, System.Drawing.Imaging.ImageFormat.Png);
     }
 
     public void Dispose()
@@ -333,7 +417,7 @@ internal sealed class SmokeTest : IDisposable
                         case "/workbench" when authenticated:
                             Interlocked.Exchange(ref _workbenchAuthenticated, 1);
                             status = "200 OK";
-                            body = $"<h1 id='workbench'>Workbench fixture</h1><a id='television' href='{Address("localhost", "/live")}' target='_blank' rel='noopener'>Open TV fixture</a>";
+                            body = $"<h1 id='workbench'>任务工作台</h1><a id='television' href='{Address("localhost", "/live")}' target='_blank' rel='noopener'>在新窗口打开 TVB</a>";
                             break;
                         case "/workbench":
                             Interlocked.Increment(ref _workbenchChallenges);
@@ -344,11 +428,11 @@ internal sealed class SmokeTest : IDisposable
                         case "/live":
                             Interlocked.Increment(ref _mainTelevisionRequests);
                             status = "200 OK";
-                            body = "<h1 id='main-video'>TV fixture</h1><a id='next' href='/live/next'>Next fixture page</a>";
+                            body = "<h1 id='main-video'>TVB 翡翠台</h1><a id='next' href='/live/next'>验证站内返回</a>";
                             break;
                         case "/live/next":
                             status = "200 OK";
-                            body = "<h1 id='next-video'>Next fixture page</h1>";
+                            body = "<h1 id='next-video'>站内页面</h1>";
                             break;
                         default:
                             status = "404 Not Found";
@@ -356,10 +440,18 @@ internal sealed class SmokeTest : IDisposable
                             break;
                     }
 
-                    var document = Encoding.UTF8.GetBytes("<!doctype html><meta charset='utf-8'>" + body);
+                    var title = path == "/workbench" ? "任务工作台" : "TVB 翡翠台";
+                    var document = Encoding.UTF8.GetBytes("""
+                        <!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
+                        *{box-sizing:border-box}body{margin:0;background:#10151c;color:#edf1f5;font:16px 'Segoe UI','Microsoft YaHei UI',sans-serif}
+                        main{max-width:850px;margin:auto;padding:clamp(30px,7vw,80px)}
+                        h1{margin:10px 0 28px;font-size:36px;font-weight:650}p{margin:0;color:#a0b1c3}
+                        a{display:inline-block;padding:13px 19px;border:1px solid #405a64;border-radius:8px;color:#86e3d5;background:#1b2a33;text-decoration:none}
+                        </style>
+                        """ + $"<title>{title}</title><main><p>本机界面验证页</p>{body}</main></html>");
                     var headers = Encoding.ASCII.GetBytes(
                         $"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n" +
-                        $"Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n" +
+                        $"Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\n" +
                         $"Connection: close\r\nContent-Length: {document.Length}\r\n{extra}\r\n");
                     await transport.WriteAsync(headers, cancellation);
                     await transport.WriteAsync(document, cancellation);
