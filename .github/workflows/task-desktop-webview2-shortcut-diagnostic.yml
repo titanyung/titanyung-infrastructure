@@ -1,0 +1,116 @@
+name: Diagnose WebView2 preview shortcut targets
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths: ['.github/workflows/task-desktop-webview2-shortcut-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  shortcut-diagnostic:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the exact installer source used by the full-package run
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 4bd9419d212574b5e2008a1038b3ee4d9278a99c
+          persist-credentials: false
+      - name: Build and install a tiny fixture with that NSIS source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP 'task-webview2-shortcut-diagnostic'
+          $app = Join-Path $fixture 'app'
+          New-Item -ItemType Directory -Path $app | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:windir 'System32\whoami.exe') -Destination (Join-Path $app 'TaskWebView2Preview.exe')
+          $stub = Join-Path $fixture 'dummy-runtime.exe'
+          Set-Content -LiteralPath $stub -Value 'Fixture only. The installed Microsoft WebView2 Runtime is used.'
+          $setup = Join-Path $fixture 'fixture-setup.exe'
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler /WX /V3 /INPUTCHARSET UTF8 "/DAPP_SOURCE_DIR=$app" "/DWEBVIEW2_RUNTIME_INSTALLER=$stub" "/DOUTPUT_FILE=$setup" release/task-desktop/webview2-preview/installer/installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          Write-Output "FIXTURE_SETUP_EXIT $($installed.ExitCode)"
+          if ($installed.ExitCode -ne 0) { throw 'Fixture install failed before shortcut inspection' }
+          $preview = Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') 'Titanyung Task WebView2 Preview'
+          $actual = Join-Path $preview 'TaskWebView2Preview.exe'
+          $actualHash = (Get-FileHash -LiteralPath $actual).Hash
+          $fixtureHash = (Get-FileHash -LiteralPath (Join-Path $app 'TaskWebView2Preview.exe')).Hash
+          if ($actualHash -ne $fixtureHash) { throw "Installed executable differs at $actual" }
+          Write-Output "EXACT_INSTALLED_EXE $actual $actualHash"
+      - name: Compare WScript, Shell.Application, and native Unicode shell-link API
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Runtime.InteropServices.ComTypes;
+          using System.Text;
+          public static class FixtureShellLink {
+            [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+            private interface IShellLinkW {
+              [PreserveSig] int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int capacity, IntPtr data, uint flags);
+            }
+            public static string[] GetPath(string file, uint flags) {
+              object link = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+              try {
+                ((IPersistFile)link).Load(file, 0);
+                var path = new StringBuilder(1024);
+                int result = ((IShellLinkW)link).GetPath(path, path.Capacity, IntPtr.Zero, flags);
+                return new [] { result.ToString("X8"), path.ToString() };
+              } finally { Marshal.FinalReleaseComObject(link); }
+            }
+          }
+          '@
+          $wsh = New-Object -ComObject WScript.Shell
+          $shell = New-Object -ComObject Shell.Application
+          $name = '任务管理系统 WebView2 预览.lnk'
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          $programs = Join-Path ([Environment]::GetFolderPath('Programs')) 'Titanyung Task WebView2 Preview'
+          $fixture = Join-Path $env:RUNNER_TEMP 'task-webview2-shortcut-diagnostic'
+          $desktopLink = Join-Path $desktop $name
+          $startLink = Join-Path $programs $name
+          $uninstallLink = Join-Path $programs '卸载 WebView2 预览.lnk'
+          $desktopAsciiCopy = Join-Path $desktop 'task-webview2-preview-ascii.lnk'
+          $tempCopy = Join-Path $fixture 'task-webview2-preview-ascii.lnk'
+          Copy-Item -LiteralPath $desktopLink -Destination $desktopAsciiCopy
+          Copy-Item -LiteralPath $desktopLink -Destination $tempCopy
+          foreach ($link in @($desktopLink, $startLink, $uninstallLink, $desktopAsciiCopy, $tempCopy)) {
+            $contents = [IO.File]::ReadAllBytes($link)
+            $fields = [ordered]@{
+              link = $link
+              size = $contents.Length
+              headerSize = [BitConverter]::ToUInt32($contents, 0)
+              flags = [BitConverter]::ToUInt32($contents, 20).ToString('X8')
+              hash = (Get-FileHash -LiteralPath $link).Hash
+            }
+            try { $fields.wscriptInline = [string]$wsh.CreateShortcut($link).TargetPath } catch { $fields.wscriptInlineError = $_.Exception.Message }
+            try {
+              $shortcut = $wsh.CreateShortcut($link)
+              $fields.wscriptStored = [string]$shortcut.TargetPath
+              $fields.wscriptWorkDir = [string]$shortcut.WorkingDirectory
+            } catch { $fields.wscriptError = $_.Exception.Message }
+            try {
+              $directory = $shell.NameSpace((Split-Path -Parent $link))
+              $item = $directory.ParseName((Split-Path -Leaf $link))
+              $fields.shellTargetParsingPath = [string]$item.ExtendedProperty('System.Link.TargetParsingPath')
+              $fields.shellGetLinkPath = [string]$item.GetLink.Path
+            } catch { $fields.shellApplicationError = $_.Exception.Message }
+            try {
+              $fields.nativeDefault = [FixtureShellLink]::GetPath($link, 0)
+              $fields.nativeRaw = [FixtureShellLink]::GetPath($link, 4)
+            } catch { $fields.nativeError = $_.Exception.Message }
+            Write-Output ('SHORTCUT_DIAGNOSTIC ' + ($fields | ConvertTo-Json -Compress -Depth 4))
+          }
+          try {
+            $launched = Start-Process -FilePath $desktopLink -PassThru
+            if ($null -eq $launched) { Write-Output 'SHORTCUT_LAUNCH no process handle' }
+            elseif ($launched.WaitForExit(7000)) { Write-Output "SHORTCUT_LAUNCH exit=$($launched.ExitCode)" }
+            else { Write-Output 'SHORTCUT_LAUNCH still running' }
+          } catch { Write-Output "SHORTCUT_LAUNCH error=$($_.Exception.Message)" }
