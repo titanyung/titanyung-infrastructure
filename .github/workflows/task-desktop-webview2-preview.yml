@@ -9,8 +9,8 @@ permissions:
   contents: read
   actions: read
 env:
-  PREVIEW_VERSION: '3.1.4'
-  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.4-windows-x64.exe
+  PREVIEW_VERSION: '3.1.5'
+  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.5-windows-x64.exe
 jobs:
   windows-installer:
     runs-on: windows-2025
@@ -67,18 +67,15 @@ jobs:
           "sha256=$digest" | Add-Content $env:GITHUB_OUTPUT
           Write-Output "SETUP_SHA256 $digest $((Get-Item -LiteralPath $setup).Length)"
       - name: Validate layout, separate windows, installation and upgrade
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
           $deliverables = Join-Path $layout 'deliverables'
           $setup = Join-Path $deliverables $env:PREVIEW_SETUP_NAME
-          $previous = Join-Path $layout 'previous'
-          gh run download 48234544747 --repo $env:GITHUB_REPOSITORY --name Titanyung-Task-WebView2-Preview-windows-x64 --dir $previous
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $previousSetup = Join-Path $previous 'Titanyung-Task-WebView2-Preview-Setup-3.1.3-windows-x64.exe'
-          if ((Get-FileHash -LiteralPath $previousSetup).Hash.ToLowerInvariant() -ne 'd56ac203d413b5786b7e1c778c4ac7d1e5ad37b959288601d42e685c119d970b') {
-            throw 'The previous installer differs from the original preview'
+          $previousName = 'Titanyung-Task-WebView2-Preview-Setup-3.1.4-windows-x64.exe'
+          $previousSetup = Join-Path $layout $previousName
+          Invoke-WebRequest -Uri "https://media.githubusercontent.com/media/titanyung/titanyung-infrastructure/fe8083d68d3329b28fcfd61264d658df77a4c0ee/$previousName" -OutFile $previousSetup -TimeoutSec 180
+          if ((Get-FileHash -LiteralPath $previousSetup).Hash.ToLowerInvariant() -ne '1cf98c8089dd38161c67a1f9d965c7f32a64f4586851d3d7a855b5144d08bdad') {
+            throw 'The previous installer differs from the distributed 3.1.4 release'
           }
           $env:TASK_WEBVIEW2_SMOKE_CAPTURE_DIR = $deliverables
           ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup -PreviousSetup $previousSetup -ExpectedVersion $env:PREVIEW_VERSION
@@ -116,7 +113,7 @@ jobs:
           $secondary = Join-Path $deliverables 'WebView2-preview-secondary.png'
           $notes = Join-Path $deliverables 'draft-notes.md'
           @(
-            '任务管理系统 Windows x64 预览。恢复原版图标。顶栏显示返回、前进、刷新和页面信息，从导航看板打开 TVB。'
+            '任务管理系统 Windows x64。升级时自动关闭当前安装中的任务管理系统窗口，避免同名进程阻止安装。'
             ''
             '可直接升级先前的 WebView2 预览，保留已有浏览资料。内含 .NET 和 WebView2 离线运行时。'
             ''
