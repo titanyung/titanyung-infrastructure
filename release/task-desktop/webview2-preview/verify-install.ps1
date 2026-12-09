@@ -111,13 +111,16 @@ if ((Get-FileHash -LiteralPath $app).Hash -ne $before) { throw 'Reinstall change
 if ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -ne 'preserve this profile') { throw 'Reinstall lost the app profile' }
 
 Invoke-CheckedProcess $uninstaller '/S' 90000
-$deadline = [DateTime]::UtcNow.AddSeconds(20)
-while ((Test-Path -LiteralPath $uninstaller) -and [DateTime]::UtcNow -lt $deadline) {
+
+# NSIS moves the running uninstaller to a temporary child. Program files can disappear before it cleans up the shortcuts and registry.
+$installedEntries = @($app, $uninstaller, $desktopLink, $startLink, $removeLink, $arp)
+$deadline = [DateTime]::UtcNow.AddSeconds(45)
+$remaining = @($installedEntries | Where-Object { Test-Path -LiteralPath $_ })
+while ($remaining.Count -gt 0 -and [DateTime]::UtcNow -lt $deadline) {
     Start-Sleep -Milliseconds 250
+    $remaining = @($installedEntries | Where-Object { Test-Path -LiteralPath $_ })
 }
-foreach ($path in @($app, $uninstaller, $desktopLink, $startLink, $removeLink, $arp)) {
-    if (Test-Path -LiteralPath $path) { throw "Uninstall did not remove $path" }
-}
+if ($remaining.Count -gt 0) { throw "Uninstall left these items: $($remaining -join ', ')" }
 if ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -ne 'preserve this profile') { throw 'Uninstall lost the app profile' }
 $productionAfter = @($productionPaths | ForEach-Object { Test-Path -LiteralPath $_ })
 if (Compare-Object $productionBefore $productionAfter -SyncWindow 0) { throw 'Preview touched a production app path' }
