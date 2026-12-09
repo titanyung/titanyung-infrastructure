@@ -1,0 +1,42 @@
+name: Validate the legacy Electron uninstall recovery
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths:
+      - '.github/workflows/task-desktop-legacy-removal-validation.yml'
+      - 'release/task-desktop/legacy-removal-validation/**'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Test the released legacy uninstallers and preserve preview files
+        shell: pwsh
+        run: ./release/task-desktop/legacy-removal-validation/verify.ps1
+      - name: Stage the verified recovery tool as a draft asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tool = (Resolve-Path -LiteralPath 'release/task-desktop/legacy-removal-validation/Titanyung-Task-Remove-Legacy-Electron.exe').Path
+          $hash = (Get-FileHash -LiteralPath $tool).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $tool)" | Set-Content -LiteralPath "$tool.sha256" -Encoding ascii
+          Write-Output "VERIFIED_RECOVERY_HELPER $hash $((Get-Item -LiteralPath $tool).Length)"
+          $notes = Join-Path $env:RUNNER_TEMP 'legacy-removal-notes.md'
+          @(
+            '旧版 Titanyung Task Electron 卸载恢复工具。校验并备份已知旧卸载器，之后打开原生卸载确认。'
+            ''
+            'Windows 验证覆盖已发布的四种旧卸载器，拒绝未知文件，并保留 WebView2 与两套浏览资料。'
+            ''
+            "验证记录：https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          ) | Set-Content -LiteralPath $notes -Encoding utf8
+          $tag = "titanyung-task-legacy-uninstall-$($env:GITHUB_SHA.Substring(0, 7))"
+          gh release create $tag $tool "$tool.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title 'Titanyung Task legacy uninstall recovery' --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
