@@ -1,0 +1,46 @@
+name: Compare the two official Google Publisher Tag variants in WebView2
+on: push
+permissions:
+  contents: read
+jobs:
+  tracking-levels:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 89379622e8ad555021eb41321bfba6451b0f3d3f
+          path: released-source
+          persist-credentials: false
+      - name: Test standard and limited ads separately in isolated WebView2 profiles
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'tracking-probe'
+          Copy-Item -LiteralPath 'released-source/release/task-desktop/webview2-preview/app' -Destination $work -Recurse
+          Copy-Item -LiteralPath 'tracking-probe/TrackingProbe.cs' -Destination $work
+          $window = Join-Path $work 'PreviewWindow.cs'
+          $text = Get-Content -LiteralPath $window -Raw
+          $marker = '_smoke?.ConfigureFixtureControl(core);'
+          if (-not $text.Contains($marker)) { throw 'Released navigation hook missing' }
+          $text = $text.Replace('internal sealed class PreviewWindow : Form', 'internal sealed partial class PreviewWindow : Form')
+          $text = $text.Replace($marker, "$marker`r`n        TrackingProbe.Attach(this, core, IsWorkspace);")
+          Set-Content -LiteralPath $window -Value $text -Encoding utf8NoBOM
+          $output = Join-Path $work 'publish'
+          dotnet publish (Join-Path $work 'TaskWebView2Preview.csproj') -c Release -r win-x64 --self-contained true -o $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TASK_TRACKING_PROBE_REPORT = Join-Path $work 'report.json'
+          $app = Start-Process -FilePath (Join-Path $output 'TaskWebView2Preview.exe') -PassThru
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(65)
+            while (-not $app.HasExited -and -not (Test-Path -LiteralPath $env:TASK_TRACKING_PROBE_REPORT) -and [DateTime]::UtcNow -lt $deadline) {
+              Start-Sleep -Milliseconds 400
+            }
+            Start-Sleep -Milliseconds 250
+            if (-not (Test-Path -LiteralPath $env:TASK_TRACKING_PROBE_REPORT)) { throw 'No tracking report' }
+            Write-Output ("GPSCRIPT_VARIANTS_RESULT " + (Get-Content -LiteralPath $env:TASK_TRACKING_PROBE_REPORT -Raw))
+          } finally {
+            if (-not $app.HasExited) { $app.Kill() }
+          }
