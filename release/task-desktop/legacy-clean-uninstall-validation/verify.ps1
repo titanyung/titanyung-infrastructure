@@ -355,12 +355,26 @@ try {
     $originalHandle = [IO.File]::Open($legacyUninstaller, 'Open', 'Read', 'Read')
     $process = Start-Process -FilePath $helper -PassThru
     $confirm = $null
+    $welcomeAdvanced = $false
     $until = [DateTime]::UtcNow.AddSeconds(35)
     do {
         $child = Get-VerifiedChild $process.Id
         if ($null -ne $child) {
             $verifiedChildId = [int]$child.ProcessId
             $confirm = Get-DialogButton $verifiedChildId '^(?i:Uninstall|\u5378\s*\u8f7d)$'
+            if ($null -eq $confirm -and -not $welcomeAdvanced) {
+                $welcome = [LegacyTestWindows]::List($verifiedChildId) | Where-Object {
+                    $_.Visible -and $_.Text -match 'Welcome to Titanyung Task Uninstall|\u6b22\u8fce.*Titanyung Task'
+                } | Select-Object -First 1
+                if ($null -ne $welcome) {
+                    $next = Get-DialogButton $verifiedChildId '^(?i:Next|\u4e0b\u4e00\u6b65)\s*>?$'
+                    if ($null -ne $next) {
+                        Assert-LegacyNotRemoved $fixtures['r3']
+                        Invoke-MatchedButton $next
+                        $welcomeAdvanced = $true
+                    }
+                }
+            }
         }
         if ($null -ne $confirm) { break }
         if ($process.HasExited) { throw 'The helper exited before the verified confirmation appeared.' }
