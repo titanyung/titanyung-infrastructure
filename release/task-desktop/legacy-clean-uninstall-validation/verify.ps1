@@ -122,7 +122,7 @@ public static class LegacyTestWindows
 }
 '@
 
-$helper = Join-Path $PSScriptRoot 'Titanyung-Task-Uninstall-Old.exe'
+$helper = Join-Path $PSScriptRoot 'Titanyung-Task-Uninstall-Old-v2.exe'
 if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
     throw 'Missing legacy uninstall helper.'
 }
@@ -136,22 +136,31 @@ $fixtures = [ordered]@{
 $repairedR3 = '420f18db930c2db317f941d84830d8578de63436ea97d12800483507a0de43d3'
 $legacyId = 'af057fa8-e7cf-5e47-9de3-a5c930593724'
 $legacyInstallKey = "HKLM:\Software\$legacyId"
+$legacyInstallKey32 = "HKLM:\Software\WOW6432Node\$legacyId"
 $legacyUninstallKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$legacyId"
+$legacyUninstallKey32 = "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$legacyId"
 $legacyUserInstallKey = "HKCU:\Software\$legacyId"
 $legacyUserUninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$legacyId"
 $previewKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TitanyungTaskWebView2Preview'
-$legacyRoot = Join-Path $env:ProgramFiles 'Titanyung Task'
-$legacyExe = Join-Path $legacyRoot 'Titanyung Task.exe'
-$legacyUninstaller = Join-Path $legacyRoot 'Uninstall Titanyung Task.exe'
+$unrelatedKeys = @(
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TitanyungFixtureRetain',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\TitanyungFixtureRetain',
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TitanyungFixtureRetain'
+)
+$machineRoot = Join-Path $env:ProgramFiles 'Titanyung Task'
+$userRoot = Join-Path $env:LOCALAPPDATA 'Programs\Titanyung Task'
+$absentRoot = Join-Path $env:RUNNER_TEMP 'legacy-old-target-no-longer-present'
+$unrelatedRoot = Join-Path $env:RUNNER_TEMP 'legacy-test-unrelated-live-target'
 $backupRoot = Join-Path $env:ProgramData 'Titanyung-Task-Repair'
 $previewRoot = Join-Path $env:LOCALAPPDATA 'Programs\Titanyung Task WebView2 Preview'
 $previewProfile = Join-Path $env:LOCALAPPDATA 'Titanyung Task WebView2 Preview\WebView2Profile'
 $legacyProfile = Join-Path $env:APPDATA 'titanyung-task'
 $legacyProductProfile = Join-Path $env:APPDATA 'Titanyung Task'
+$legacyRegistry = @($legacyInstallKey, $legacyInstallKey32, $legacyUninstallKey, $legacyUninstallKey32,
+    $legacyUserInstallKey, $legacyUserUninstallKey)
 
-foreach ($path in @($legacyRoot, $backupRoot, $previewRoot, $previewProfile, $legacyProfile,
-           $legacyProductProfile, $legacyInstallKey, $legacyUninstallKey, $legacyUserInstallKey,
-           $legacyUserUninstallKey, $previewKey)) {
+foreach ($path in (@($machineRoot, $userRoot, $absentRoot, $unrelatedRoot, $backupRoot, $previewRoot,
+            $previewProfile, $legacyProfile, $legacyProductProfile, $previewKey) + $legacyRegistry + $unrelatedKeys)) {
     if (Test-Path -LiteralPath $path) { throw "Refusing to use existing runner path: $path" }
 }
 
@@ -186,25 +195,74 @@ foreach ($profilePath in @($previewProfile, $legacyProfile, $legacyProductProfil
     $sentinels[$marker] = Write-Sentinel $marker 'profile must remain'
 }
 
-$legacyExeHash = Write-Sentinel $legacyExe 'legacy installation fixture'
-$legacyArchive = Join-Path $legacyRoot 'resources\app.asar'
-$legacyArchiveHash = Write-Sentinel $legacyArchive 'legacy archive that removal should delete'
-
 function Set-FixtureRegistry {
     param([string]$Key, [string]$Name, [string]$Value)
     if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
     New-ItemProperty -LiteralPath $Key -Name $Name -PropertyType String -Value $Value -Force | Out-Null
 }
 
-Set-FixtureRegistry $legacyInstallKey 'InstallLocation' $legacyRoot
-Set-FixtureRegistry $legacyInstallKey 'ShortcutName' 'Titanyung Task'
-Set-FixtureRegistry $legacyInstallKey 'KeepShortcuts' 'true'
-Set-FixtureRegistry $legacyUninstallKey 'DisplayName' 'Titanyung Task'
-Set-FixtureRegistry $legacyUninstallKey 'UninstallString' ('"{0}" /allusers' -f $legacyUninstaller)
 Set-FixtureRegistry $previewKey 'DisplayName' 'Titanyung Task WebView2 Preview'
 Set-FixtureRegistry $previewKey 'InstallLocation' $previewRoot
 $previewUninstallValue = '"preview fixture must remain"'
 Set-FixtureRegistry $previewKey 'UninstallString' $previewUninstallValue
+$unrelatedUninstaller = Join-Path $unrelatedRoot 'Uninstall Titanyung Task.exe'
+$sentinels[$unrelatedUninstaller] = Write-Sentinel $unrelatedUninstaller 'unrelated live install must remain'
+$unrelatedUninstallValue = ('"{0}" /allusers' -f $unrelatedUninstaller)
+foreach ($key in $unrelatedKeys) {
+    Set-FixtureRegistry $key 'DisplayName' 'Titanyung Task'
+    Set-FixtureRegistry $key 'InstallLocation' $unrelatedRoot
+    Set-FixtureRegistry $key 'UninstallString' $unrelatedUninstallValue
+}
+
+$scenarios = @(
+    @{
+        Name = 'registered-machine-64'
+        Root = $machineRoot
+        Mode = '/allusers'
+        InternalKey = $legacyInstallKey
+        InternalLocation = $machineRoot
+        AppsKeys = @($legacyUninstallKey, $legacyUninstallKey32)
+        StageRevisions = @($fixtures.Keys)
+    },
+    @{
+        Name = 'apps-32-without-internal'
+        Root = $machineRoot
+        Mode = '/allusers'
+        InternalKey = $legacyInstallKey
+        InternalLocation = $null
+        AppsKeys = @($legacyUninstallKey32)
+        StageRevisions = @('r3')
+    },
+    @{
+        Name = 'apps-32-with-stale-internal'
+        Root = $machineRoot
+        Mode = '/allusers'
+        InternalKey = $legacyInstallKey
+        InternalLocation = $absentRoot
+        AppsKeys = @($legacyUninstallKey32)
+        StageRevisions = @('r3')
+        RequireFinalDirectoryOverride = $true
+    },
+    @{
+        Name = 'registered-current-user'
+        Root = $userRoot
+        Mode = '/currentuser'
+        InternalKey = $legacyUserInstallKey
+        InternalLocation = $userRoot
+        AppsKeys = @($legacyUserUninstallKey)
+        StageRevisions = @('r3')
+    },
+    @{
+        Name = 'apps-32-conflicting-live-internal-refused'
+        Root = $machineRoot
+        Mode = '/allusers'
+        InternalKey = $legacyInstallKey
+        InternalLocation = $unrelatedRoot
+        AppsKeys = @($legacyUninstallKey32)
+        StageRevisions = @('r3')
+        MustRefuse = $true
+    }
+)
 
 function Assert-OtherInstallationsUnchanged {
     foreach ($path in $sentinels.Keys) { Assert-Sha256 $path $sentinels[$path] }
@@ -213,6 +271,13 @@ function Assert-OtherInstallationsUnchanged {
         $entry.InstallLocation -ne $previewRoot -or $entry.UninstallString -ne $previewUninstallValue) {
         throw 'Preview registry was changed.'
     }
+    foreach ($key in $unrelatedKeys) {
+        $other = Get-ItemProperty -LiteralPath $key
+        if ($other.DisplayName -ne 'Titanyung Task' -or $other.InstallLocation -ne $unrelatedRoot -or
+            $other.UninstallString -ne $unrelatedUninstallValue) {
+            throw 'Unrelated application registration was changed.'
+        }
+    }
 }
 
 function Assert-LegacyNotRemoved {
@@ -220,10 +285,23 @@ function Assert-LegacyNotRemoved {
     Assert-Sha256 $legacyExe $legacyExeHash
     Assert-Sha256 $legacyArchive $legacyArchiveHash
     Assert-Sha256 $legacyUninstaller $ExpectedUninstaller
-    if ((Get-ItemProperty -LiteralPath $legacyInstallKey).InstallLocation -ne $legacyRoot -or
-        (Get-ItemProperty -LiteralPath $legacyUninstallKey).UninstallString -ne ('"{0}" /allusers' -f $legacyUninstaller)) {
-        throw 'Legacy registry was changed before confirmation.'
+
+    foreach ($key in $legacyRegistry) {
+        if ($key -eq $scenario.InternalKey -and $scenario.InternalLocation) {
+            if ((Get-ItemProperty -LiteralPath $key).InstallLocation -ne $scenario.InternalLocation) {
+                throw "Unexpected internal install location before confirmation for $($scenario.Name)."
+            }
+        }
+        elseif ($key -in $scenario.AppsKeys) {
+            if ((Get-ItemProperty -LiteralPath $key).UninstallString -ne $legacyUninstallValue) {
+                throw "Legacy Apps entry changed before confirmation for $($scenario.Name)."
+            }
+        }
+        elseif (Test-Path -LiteralPath $key) {
+            throw "Unexpected legacy registration appeared before confirmation for $($scenario.Name)."
+        }
     }
+
     Assert-OtherInstallationsUnchanged
 }
 
@@ -238,10 +316,15 @@ function Get-VerifiedChild {
             throw 'Unexpected path for the staged NSIS uninstaller.'
         }
         Assert-Sha256 $child.ExecutablePath $repairedR3
-        if ($child.CommandLine -notmatch '(?i)(?:^|\s)/allusers(?:\s|$)' -or
+        $modePattern = '(?i)(?:^|\s)' + [regex]::Escape($scenario.Mode) + '(?:\s|$)'
+        if ($child.CommandLine -notmatch $modePattern -or
             $child.CommandLine -notmatch [regex]::Escape("_?=$legacyRoot") -or
             $child.CommandLine -match '(?i)(?:^|\s)(?:/S|--updated|--delete-app-data)(?:\s|$)') {
             throw 'Unexpected arguments for the native uninstall confirmation.'
+        }
+        if ($scenario.RequireFinalDirectoryOverride -and -not $child.CommandLine.TrimEnd().EndsWith(
+                "_?=$legacyRoot /D=$legacyRoot", [StringComparison]::Ordinal)) {
+            throw 'The stale fixture was not protected by the exact final uppercase /D directory override.'
         }
         return $child
     }
@@ -314,11 +397,14 @@ function Write-InteractiveDiagnostics {
             repairedR3 = $matchesDigest
             allUsers = $_.CommandLine -match '(?i)(?:^|\s)/allusers(?:\s|$)'
             boundInstall = $_.CommandLine -match [regex]::Escape("_?=$legacyRoot")
+            finalDirectoryOverride = [string]$_.CommandLine -clike "*_?=$legacyRoot /D=$legacyRoot"
             silentArgument = $_.CommandLine -match '(?i)(?:^|\s)/S(?:\s|$)'
             windows = [LegacyTestWindows]::List([int]$_.ProcessId)
         }
     })
     $snapshot = [ordered]@{
+        scenario = $scenario.Name
+        expectedMode = $scenario.Mode
         helperPid = $HelperId
         helperWindows = [LegacyTestWindows]::List($HelperId)
         verifiedChildEverObserved = $ObservedChild -ne 0
@@ -328,107 +414,154 @@ function Write-InteractiveDiagnostics {
     Write-Output ('LEGACY_INTERACTIVE_UI ' + ($snapshot | ConvertTo-Json -Depth 7 -Compress))
 }
 
-$silentVerified = @()
-$originalHandle = $null
-$process = $null
-$verifiedChildId = $null
-try {
-    foreach ($revision in $fixtures.Keys) {
-        $sample = Join-Path $PSScriptRoot "legacy-uninstaller-$revision.exe"
-        Copy-Item -LiteralPath $sample -Destination $legacyUninstaller -Force
-        # Keep the installed binary readable, but deny all writes and replacement.
-        $originalHandle = [IO.File]::Open($legacyUninstaller, 'Open', 'Read', 'Read')
-        try {
-            $process = Start-Process -FilePath $helper -ArgumentList '/S' -PassThru
-            if (-not $process.WaitForExit(16000)) { throw "Staging-only mode did not exit for $revision." }
-            if ($process.ExitCode -ne 0) { throw "Staging-only mode returned $($process.ExitCode) for $revision." }
-            Assert-LegacyNotRemoved $fixtures[$revision]
-            $silentVerified += $revision
-        }
-        finally {
-            $originalHandle.Dispose()
-            $originalHandle = $null
-        }
+$scenarioResults = @()
+foreach ($scenario in $scenarios) {
+    $legacyRoot = $scenario.Root
+    $legacyExe = Join-Path $legacyRoot 'Titanyung Task.exe'
+    $legacyUninstaller = Join-Path $legacyRoot 'Uninstall Titanyung Task.exe'
+    $legacyUninstallValue = ('"{0}" {1}' -f $legacyUninstaller, $scenario.Mode)
+    $legacyArchive = Join-Path $legacyRoot 'resources\app.asar'
+    $legacyExeHash = Write-Sentinel $legacyExe 'legacy installation fixture'
+    $legacyArchiveHash = Write-Sentinel $legacyArchive 'legacy archive that removal should delete'
+    if ($scenario.InternalLocation) {
+        Set-FixtureRegistry $scenario.InternalKey 'InstallLocation' $scenario.InternalLocation
+        Set-FixtureRegistry $scenario.InternalKey 'ShortcutName' 'Titanyung Task'
+        Set-FixtureRegistry $scenario.InternalKey 'KeepShortcuts' 'true'
+    }
+    foreach ($key in $scenario.AppsKeys) {
+        Set-FixtureRegistry $key 'DisplayName' 'Titanyung Task'
+        Set-FixtureRegistry $key 'UninstallString' $legacyUninstallValue
     }
 
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'legacy-uninstaller-r3.exe') -Destination $legacyUninstaller -Force
-    $originalHandle = [IO.File]::Open($legacyUninstaller, 'Open', 'Read', 'Read')
-    $process = Start-Process -FilePath $helper -PassThru
-    $confirm = $null
-    $until = [DateTime]::UtcNow.AddSeconds(35)
-    do {
-        $child = Get-VerifiedChild $process.Id
-        if ($null -ne $child) {
-            $verifiedChildId = [int]$child.ProcessId
-            $confirm = Get-DialogButton $verifiedChildId '^(?i:Uninstall|\u5378\s*\u8f7d)$'
-            if ($null -eq $confirm) {
-                $welcome = [LegacyTestWindows]::List($verifiedChildId) | Where-Object {
-                    $_.Visible -and $_.Text -match 'Welcome to Titanyung Task Uninstall|\u6b22\u8fce.*Titanyung Task'
-                } | Select-Object -First 1
-                if ($null -ne $welcome) {
-                    # In r3, Next on this identified welcome page begins uninstalling.
-                    $confirm = Get-DialogButton $verifiedChildId '^(?i:Next|\u4e0b\u4e00\u6b65)\s*>?$'
-                }
-            }
-        }
-        if ($null -ne $confirm) { break }
-        if ($process.HasExited) { throw 'The helper exited before the verified confirmation appeared.' }
-        Start-Sleep -Milliseconds 150
-    } while ([DateTime]::UtcNow -lt $until)
-    Write-InteractiveDiagnostics $process.Id $verifiedChildId
-    if ($null -eq $confirm) { throw 'The staged r3 uninstaller never displayed its confirmation.' }
-
-    Assert-LegacyNotRemoved $fixtures['r3']
-    $originalHandle.Dispose()
+    $silentVerified = @()
     $originalHandle = $null
-    Invoke-MatchedButton $confirm
+    $process = $null
+    $verifiedChildId = $null
+    try {
+        foreach ($revision in $scenario.StageRevisions) {
+            $sample = Join-Path $PSScriptRoot "legacy-uninstaller-$revision.exe"
+            Copy-Item -LiteralPath $sample -Destination $legacyUninstaller -Force
+            # Keep the installed binary readable, but deny all writes and replacement.
+            $originalHandle = [IO.File]::Open($legacyUninstaller, 'Open', 'Read', 'Read')
+            try {
+                $process = Start-Process -FilePath $helper -ArgumentList '/S' -PassThru
+                if (-not $process.WaitForExit(16000)) { throw "Staging-only mode did not exit for $revision." }
+                if ($scenario.MustRefuse) {
+                    if ($process.ExitCode -eq 0) { throw 'Staging accepted a conflicting live registry target.' }
+                }
+                elseif ($process.ExitCode -ne 0) {
+                    throw "Staging-only mode returned $($process.ExitCode) for $revision."
+                }
+                Assert-LegacyNotRemoved $fixtures[$revision]
+                $silentVerified += $revision
+            }
+            finally {
+                $originalHandle.Dispose()
+                $originalHandle = $null
+            }
+        }
 
-    $until = [DateTime]::UtcNow.AddSeconds(35)
-    while ((Test-Path -LiteralPath $legacyRoot) -or (Test-Path -LiteralPath $legacyInstallKey) -or
-           (Test-Path -LiteralPath $legacyUninstallKey)) {
-        if ([DateTime]::UtcNow -ge $until) { throw 'Legacy installation remained after confirmation.' }
-        Start-Sleep -Milliseconds 150
-    }
-    Assert-OtherInstallationsUnchanged
+        if ($scenario.MustRefuse) {
+            $report = [ordered]@{
+                scenario = $scenario.Name
+                conflictingLiveTargetRefused = $true
+                registeredTargetsAndFilesUnchanged = $true
+                previewAndProfilesUnchanged = $true
+            }
+            $scenarioResults += $report
+            Write-Output ('LEGACY_CLEAN_UNINSTALL_SCENARIO ' + ($report | ConvertTo-Json -Compress))
+            continue
+        }
 
-    # NSIS can present its completion page after removing the app files.
-    $finishInvoked = $false
-    $finishUntil = [DateTime]::UtcNow.AddSeconds(12)
-    while (-not $process.HasExited -and [DateTime]::UtcNow -lt $finishUntil) {
-        if (-not $finishInvoked) {
-            $finishChild = Get-VerifiedChild $process.Id
-            if ($null -ne $finishChild -and $finishChild.ProcessId -eq $verifiedChildId) {
-                $finish = Get-DialogButton $verifiedChildId '^(?i:Finish|Close|\u5b8c\u6210|\u5173\u95ed)$'
-                if ($null -ne $finish) {
-                    $finishInvoked = $true
-                    Invoke-MatchedButton $finish
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'legacy-uninstaller-r3.exe') -Destination $legacyUninstaller -Force
+        $originalHandle = [IO.File]::Open($legacyUninstaller, 'Open', 'Read', 'Read')
+        $process = Start-Process -FilePath $helper -PassThru
+        $confirm = $null
+        $until = [DateTime]::UtcNow.AddSeconds(35)
+        do {
+            $child = Get-VerifiedChild $process.Id
+            if ($null -ne $child) {
+                $verifiedChildId = [int]$child.ProcessId
+                $confirm = Get-DialogButton $verifiedChildId '^(?i:Uninstall|\u5378\s*\u8f7d)$'
+                if ($null -eq $confirm) {
+                    $welcome = [LegacyTestWindows]::List($verifiedChildId) | Where-Object {
+                        $_.Visible -and $_.Text -match 'Welcome to Titanyung Task Uninstall|\u6b22\u8fce.*Titanyung Task'
+                    } | Select-Object -First 1
+                    if ($null -ne $welcome) {
+                        # In r3, Next on this identified welcome page begins uninstalling.
+                        $confirm = Get-DialogButton $verifiedChildId '^(?i:Next|\u4e0b\u4e00\u6b65)\s*>?$'
+                    }
                 }
             }
-        }
-        Start-Sleep -Milliseconds 150
-    }
-    if (-not $process.HasExited) { throw 'The helper did not close after the normal uninstall completed.' }
-    if ($process.ExitCode -ne 0) { throw "Interactive uninstall returned $($process.ExitCode)." }
+            if ($null -ne $confirm) { break }
+            if ($process.HasExited) { throw 'The helper exited before the verified confirmation appeared.' }
+            Start-Sleep -Milliseconds 150
+        } while ([DateTime]::UtcNow -lt $until)
+        Write-InteractiveDiagnostics $process.Id $verifiedChildId
+        if ($null -eq $confirm) { throw 'The staged r3 uninstaller never displayed its confirmation.' }
 
-    $report = [ordered]@{
-        stagingOnlyVerified = $silentVerified
-        stagedR3DigestChecked = $true
-        nativeConfirmationWithoutMutation = $true
-        legacyInstallAndRegistryRemovedAfterClick = $true
-        previewAndProfilesUnchanged = $true
-        mismatchedBackupsUnchanged = $true
-    }
-    Write-Output ('LEGACY_CLEAN_UNINSTALL_VERIFIED ' + ($report | ConvertTo-Json -Compress))
-}
-finally {
-    if ($null -ne $originalHandle) { $originalHandle.Dispose() }
-    if ($null -ne $process -and -not $process.HasExited) {
-        if ($null -ne $verifiedChildId) {
-            $child = Get-VerifiedChild $process.Id
-            if ($null -ne $child -and $child.ProcessId -eq $verifiedChildId) {
-                Stop-Process -Id $verifiedChildId -Force -ErrorAction SilentlyContinue
+        Assert-LegacyNotRemoved $fixtures['r3']
+        $originalHandle.Dispose()
+        $originalHandle = $null
+        Invoke-MatchedButton $confirm
+
+        $until = [DateTime]::UtcNow.AddSeconds(35)
+        while (Test-Path -LiteralPath $legacyRoot) {
+            if ([DateTime]::UtcNow -ge $until) {
+                throw "Legacy installation remained after confirmation for $($scenario.Name)."
             }
+            Start-Sleep -Milliseconds 150
         }
-        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        Assert-OtherInstallationsUnchanged
+
+        # NSIS can present its completion page after removing the app files.
+        $finishInvoked = $false
+        $finishUntil = [DateTime]::UtcNow.AddSeconds(12)
+        while (-not $process.HasExited -and [DateTime]::UtcNow -lt $finishUntil) {
+            if (-not $finishInvoked) {
+                $finishChild = Get-VerifiedChild $process.Id
+                if ($null -ne $finishChild -and $finishChild.ProcessId -eq $verifiedChildId) {
+                    $finish = Get-DialogButton $verifiedChildId '^(?i:Finish|Close|\u5b8c\u6210|\u5173\u95ed)$'
+                    if ($null -ne $finish) {
+                        $finishInvoked = $true
+                        Invoke-MatchedButton $finish
+                    }
+                }
+            }
+            Start-Sleep -Milliseconds 150
+        }
+        if (-not $process.HasExited) { throw 'The helper did not close after the normal uninstall completed.' }
+        if ($process.ExitCode -ne 0) { throw "Interactive uninstall returned $($process.ExitCode)." }
+        if (@($legacyRegistry | Where-Object { Test-Path -LiteralPath $_ }).Count -gt 0) {
+            throw "Matching legacy registration remained after helper completion for $($scenario.Name)."
+        }
+        Assert-OtherInstallationsUnchanged
+
+        $report = [ordered]@{
+            scenario = $scenario.Name
+            mode = $scenario.Mode
+            stagingOnlyVerified = $silentVerified
+            stagedR3DigestChecked = $true
+            nativeConfirmationWithoutMutation = $true
+            finalDirectoryOverrideVerified = [bool]$scenario.RequireFinalDirectoryOverride
+            legacyInstallAndRegistryRemovedAfterClick = $true
+            previewAndProfilesUnchanged = $true
+            mismatchedBackupsUnchanged = $true
+        }
+        $scenarioResults += $report
+        Write-Output ('LEGACY_CLEAN_UNINSTALL_SCENARIO ' + ($report | ConvertTo-Json -Compress))
+    }
+    finally {
+        if ($null -ne $originalHandle) { $originalHandle.Dispose() }
+        if ($null -ne $process -and -not $process.HasExited) {
+            if ($null -ne $verifiedChildId) {
+                $child = Get-VerifiedChild $process.Id
+                if ($null -ne $child -and $child.ProcessId -eq $verifiedChildId) {
+                    Stop-Process -Id $verifiedChildId -Force -ErrorAction SilentlyContinue
+                }
+            }
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        }
     }
 }
+Write-Output ('LEGACY_CLEAN_UNINSTALL_VERIFIED ' + (ConvertTo-Json -InputObject $scenarioResults -Depth 5 -Compress))

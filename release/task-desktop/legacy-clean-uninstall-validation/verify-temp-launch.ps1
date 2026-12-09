@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Requires a fresh Windows test runner'
 }
-$helper = Join-Path $PSScriptRoot 'Titanyung-Task-Uninstall-Old.exe'
+$helper = Join-Path $PSScriptRoot 'Titanyung-Task-Uninstall-Old-v2.exe'
 $old = Join-Path $env:ProgramFiles 'Titanyung Task'
 $original = Join-Path $old 'Uninstall Titanyung Task.exe'
 $guid = 'af057fa8-e7cf-5e47-9de3-a5c930593724'

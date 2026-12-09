@@ -20,15 +20,15 @@ jobs:
       - name: Verify the exact helper and the native Windows uninstall confirmation
         shell: pwsh
         run: |
-          $helper = 'release/task-desktop/legacy-clean-uninstall-validation/Titanyung-Task-Uninstall-Old.exe'
-          if ((Get-FileHash -LiteralPath $helper).Hash.ToLowerInvariant() -ne 'dca7fecaa6b4d9a69ca5e8488663343febbaa75e8b4ac437bf8257d13c8625cc') { throw 'Unexpected recovery helper' }
+          $helper = 'release/task-desktop/legacy-clean-uninstall-validation/Titanyung-Task-Uninstall-Old-v2.exe'
+          if ((Get-FileHash -LiteralPath $helper).Hash.ToLowerInvariant() -ne 'cb1ced710b7240b1c923c840df71881fbd55118b5d2f3f87c8bc9aea6c17c127') { throw 'Unexpected recovery helper' }
           ./release/task-desktop/legacy-clean-uninstall-validation/verify.ps1
       - name: Stage the verified helper as a draft download
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $helper = (Resolve-Path -LiteralPath 'release/task-desktop/legacy-clean-uninstall-validation/Titanyung-Task-Uninstall-Old.exe').Path
+          $helper = (Resolve-Path -LiteralPath 'release/task-desktop/legacy-clean-uninstall-validation/Titanyung-Task-Uninstall-Old-v2.exe').Path
           $hash = (Get-FileHash -LiteralPath $helper).Hash.ToLowerInvariant()
           "$hash  $(Split-Path -Leaf $helper)" | Set-Content -LiteralPath "$helper.sha256" -Encoding ascii
           Write-Output "VERIFIED_TEMP_UNINSTALLER_HELPER $hash $((Get-Item -LiteralPath $helper).Length)"
