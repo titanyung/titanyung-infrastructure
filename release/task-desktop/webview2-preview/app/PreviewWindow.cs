@@ -6,7 +6,6 @@ namespace Titanyung.WebView2Preview;
 internal sealed class PreviewWindow : Form
 {
     private const string Workbench = "https://task.titanyung.top/";
-    private const string Television = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
     private readonly PreviewWindow _workspace;
     private readonly SmokeTest? _smoke;
     private readonly string _defaultPageTitle;
@@ -15,16 +14,14 @@ internal sealed class PreviewWindow : Form
     private readonly NavigationChrome _chrome;
     private readonly List<PreviewWindow> _secondaryWindows = [];
     private CoreWebView2Environment? _environment;
-    private PreviewWindow? _televisionWindow;
     private PreviewWindow? _lastOpenedWindow;
     private string _status = "正在初始化 WebView2…";
     private ulong _navigationId;
     private bool _ready;
     private bool _closing;
-    private bool _openingTelevision;
     private bool _endSession;
 
-    public PreviewWindow(SmokeTest? smoke = null) : this(null, smoke, "任务工作台")
+    public PreviewWindow(SmokeTest? smoke = null) : this(null, smoke, PreviewTheme.AppName)
     {
         Shown += async (_, _) => await StartAsync();
     }
@@ -34,7 +31,8 @@ internal sealed class PreviewWindow : Form
         _workspace = workspace ?? this;
         _smoke = smoke;
         _defaultPageTitle = pageTitle;
-        Text = pageTitle + " · Titanyung Task";
+        Text = IsWorkspace ? PreviewTheme.AppName : $"{pageTitle} · {PreviewTheme.AppName}";
+        Icon = PreviewTheme.WindowIcon;
         Name = IsWorkspace ? "TaskWorkbenchWindow" : "TaskBrowserWindow";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -55,7 +53,7 @@ internal sealed class PreviewWindow : Form
             BackColor = PreviewTheme.Window
         };
         _contentHost.Controls.Add(_view);
-        _chrome = new NavigationChrome(GoBack, GoForward, Reload, OpenWorkbench, OpenTelevisionAsync);
+        _chrome = new NavigationChrome(GoBack, GoForward, Reload);
         Controls.Add(_contentHost);
         Controls.Add(_chrome);
         UpdateChrome();
@@ -64,9 +62,9 @@ internal sealed class PreviewWindow : Form
     private bool IsWorkspace => _workspace == this;
     internal CoreWebView2? CurrentCore => _view.CoreWebView2;
     internal PreviewWindow? LastOpenedWindow => _lastOpenedWindow;
-    internal PreviewWindow? TelevisionWindow => _workspace._televisionWindow;
     internal int BrowserWindowCount => 1 + _workspace._secondaryWindows.Count;
     internal int NavigationChromeHeight => _chrome.Height;
+    internal int NavigationButtonCount => _chrome.NavigationButtonCount;
     internal Rectangle ActiveContentBounds => _contentHost.Bounds;
 
     protected override void OnHandleCreated(EventArgs e)
@@ -318,50 +316,6 @@ internal sealed class PreviewWindow : Form
             _workspace.BringForward();
     }
 
-    internal async Task OpenTelevisionAsync()
-    {
-        var workspace = _workspace;
-        var environment = workspace._environment;
-        if (environment is null || _closing || workspace._closing || workspace._openingTelevision)
-            return;
-        if (workspace._televisionWindow is { IsDisposed: false } existing)
-        {
-            existing.BringForward();
-            return;
-        }
-
-        workspace._openingTelevision = true;
-        workspace.UpdateWindowActions();
-        PreviewWindow? television = null;
-        try
-        {
-            television = ShowSecondaryWindow("TVB 翡翠台");
-            var core = await television.InitializeBrowserAsync(environment);
-            if (workspace._closing)
-                return;
-            core.Navigate(_smoke?.TelevisionAddress ?? Television);
-            workspace._televisionWindow = television;
-            _lastOpenedWindow = television;
-            television.BringForward();
-            television = null;
-        }
-        catch
-        {
-            if (_smoke is not null)
-                throw;
-            if (!_closing)
-                SetStatus("无法打开 TVB 直播网页。");
-        }
-        finally
-        {
-            if (television is not null && !television.IsDisposed)
-                television.Close();
-            workspace._openingTelevision = false;
-            if (!workspace._closing)
-                workspace.UpdateWindowActions();
-        }
-    }
-
     private PreviewWindow ShowSecondaryWindow(string title)
     {
         var window = new PreviewWindow(_workspace, _smoke, title);
@@ -379,8 +333,6 @@ internal sealed class PreviewWindow : Form
         window.FormClosed += (_, _) =>
         {
             _workspace._secondaryWindows.Remove(window);
-            if (_workspace._televisionWindow == window)
-                _workspace._televisionWindow = null;
             if (_lastOpenedWindow == window)
                 _lastOpenedWindow = null;
             _workspace.EndHiddenSessionWhenIdle();
@@ -441,20 +393,12 @@ internal sealed class PreviewWindow : Form
 
     internal void Reload() => CurrentCore?.Reload();
 
-    private void UpdateWindowActions()
-    {
-        UpdateChrome();
-        foreach (var window in _secondaryWindows)
-            window.UpdateChrome();
-    }
-
     private void UpdateChrome()
     {
         if (_closing || IsDisposed)
             return;
         var core = CurrentCore;
-        _chrome.SetState(core?.CanGoBack == true, core?.CanGoForward == true, _ready,
-            _workspace._ready, _workspace._ready && !_workspace._openingTelevision);
+        _chrome.SetState(core?.CanGoBack == true, core?.CanGoForward == true, _ready);
         var title = core is null ? "" : new string(core.DocumentTitle
             .Where(character => !char.IsControl(character)).Take(72).ToArray());
         if (string.IsNullOrWhiteSpace(title))
@@ -463,7 +407,7 @@ internal sealed class PreviewWindow : Form
             ? $"{uri!.Scheme}://{DisplayHost(uri)}"
             : "";
         _chrome.SetPage(title, origin, _status);
-        Text = title + " · Titanyung Task";
+        Text = IsWorkspace ? PreviewTheme.AppName : $"{title} · {PreviewTheme.AppName}";
     }
 
     private void SetStatus(string message)

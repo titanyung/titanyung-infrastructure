@@ -16,21 +16,27 @@ Unicode true
   !error "APP_EXE was not found in APP_SOURCE_DIR."
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "3.1.3"
+  !define APP_VERSION "3.1.4"
 !endif
 !ifndef OUTPUT_FILE
   !define OUTPUT_FILE "Titanyung-Task-WebView2-Preview-Setup-windows-x64.exe"
 !endif
 
-!define PREVIEW_NAME "任务管理系统 WebView2 预览"
+!define PREVIEW_NAME "任务管理系统"
 !define PREVIEW_DIR "Titanyung Task WebView2 Preview"
 !define PREVIEW_UNINSTALLER "Uninstall Titanyung Task WebView2 Preview.exe"
 !define PREVIEW_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\TitanyungTaskWebView2Preview"
+!define APP_LINK "任务管理系统.lnk"
+!define REMOVE_LINK "卸载任务管理系统.lnk"
+!define LEGACY_PREVIEW_LINK "任务管理系统 WebView2 预览.lnk"
+!define LEGACY_PREVIEW_REMOVE_LINK "卸载 WebView2 预览.lnk"
 !define RUNTIME_EXE "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
 # Microsoft Learn: WebView2 distribution, Detect if a WebView2 Runtime is already installed.
 !define RUNTIME_REGISTRY_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 Name "${PREVIEW_NAME}"
+Icon "../app/Task.ico"
+UninstallIcon "../app/Task.ico"
 OutFile "${OUTPUT_FILE}"
 RequestExecutionLevel user
 CRCCheck force
@@ -53,10 +59,130 @@ Var runtimeExit
 Var runtimeFailure
 Var stageDir
 Var backupDir
+Var publicDesktop
+Var desktopShortcut
+Var previousDesktopShortcut
+Var shortcutPath
+Var shortcutTarget
+Var shortcutState
 
 !include "maintenance.nsh"
 !insertmacro DefineMaintenance ""
 !insertmacro DefineMaintenance "un."
+
+!macro DefineShortcutInspection prefix
+Function ${prefix}InspectShortcut
+  StrCpy $shortcutState "missing"
+  ${IfNot} ${FileExists} "$shortcutPath"
+    Return
+  ${EndIf}
+
+  StrCpy $shortcutState "foreign"
+  # Read Unicode shortcuts through ShellLink, as WScript can miss Chinese filenames.
+  System::Call 'ole32::CoCreateInstance(g "{00021401-0000-0000-C000-000000000046}", p 0, i 1, g "{000214F9-0000-0000-C000-000000000046}", *p .r0)i.r1'
+  ${If} $1 != 0
+    Return
+  ${EndIf}
+  System::Call '$0->0(g "{0000010B-0000-0000-C000-000000000046}", *p .r2)i.r1'
+  ${If} $1 = 0
+    System::Call '$2->5(w "$shortcutPath", i 0)i.r1'
+    ${If} $1 = 0
+      System::Call '$0->3(w .r3, i ${NSIS_MAX_STRLEN}, p 0, i 4)i.r1'
+      ${If} $1 = 0
+      ${AndIf} $3 == "$shortcutTarget"
+        StrCpy $shortcutState "owned"
+      ${EndIf}
+    ${EndIf}
+    System::Call '$2->2()'
+  ${EndIf}
+  System::Call '$0->2()'
+FunctionEnd
+!macroend
+
+!insertmacro DefineShortcutInspection ""
+!insertmacro DefineShortcutInspection "un."
+
+!macro InspectShortcut prefix path target
+  StrCpy $shortcutPath "${path}"
+  StrCpy $shortcutTarget "${target}"
+  Call ${prefix}InspectShortcut
+!macroend
+
+!macro CreatePreviewLink path target
+  !insertmacro InspectShortcut "" "${path}" "${target}"
+  ${If} $shortcutState != "foreign"
+    CreateShortCut "$shortcutPath" "$shortcutTarget" "" "$INSTDIR\${APP_EXE}" 0
+  ${EndIf}
+!macroend
+
+!macro RemoveOwnedPreviewLink path target
+  !insertmacro InspectShortcut "" "${path}" "${target}"
+  ${If} $shortcutState == "owned"
+    Delete "$shortcutPath"
+  ${EndIf}
+!macroend
+
+!macro QueueOwnedPreviewLink path target
+  !insertmacro InspectShortcut "un." "${path}" "${target}"
+  ${If} $shortcutState == "owned"
+    Push "$shortcutPath"
+  ${EndIf}
+!macroend
+
+!macro GetPublicDesktop
+  SetShellVarContext all
+  StrCpy $publicDesktop "$DESKTOP"
+  SetShellVarContext current
+!macroend
+
+Function CreatePreviewDesktopShortcut
+  !insertmacro GetPublicDesktop
+  StrCpy $desktopShortcut ""
+  ${If} $DESKTOP == ""
+  ${OrIf} $DESKTOP == "$publicDesktop"
+    Return
+  ${EndIf}
+  ReadRegStr $previousDesktopShortcut HKCU "${PREVIEW_UNINSTALL_KEY}" "DesktopShortcut"
+  ClearErrors
+
+  ${IfNot} ${FileExists} "$publicDesktop\${APP_LINK}"
+    !insertmacro InspectShortcut "" "$DESKTOP\${APP_LINK}" "$INSTDIR\${APP_EXE}"
+    ${If} $shortcutState == "missing"
+      StrCpy $desktopShortcut "${APP_LINK}"
+      Goto desktop_create
+    ${EndIf}
+    ${If} $shortcutState == "owned"
+    ${AndIf} $previousDesktopShortcut == "${APP_LINK}"
+      StrCpy $desktopShortcut "${APP_LINK}"
+      Goto desktop_create
+    ${EndIf}
+  ${EndIf}
+  ${IfNot} ${FileExists} "$publicDesktop\${LEGACY_PREVIEW_LINK}"
+    !insertmacro InspectShortcut "" "$DESKTOP\${LEGACY_PREVIEW_LINK}" "$INSTDIR\${APP_EXE}"
+    ${If} $shortcutState != "foreign"
+      StrCpy $desktopShortcut "${LEGACY_PREVIEW_LINK}"
+      Goto desktop_create
+    ${EndIf}
+  ${EndIf}
+  DetailPrint "桌面已有同名快捷方式。"
+  ${If} $previousDesktopShortcut == "${APP_LINK}"
+    !insertmacro InspectShortcut "" "$DESKTOP\${APP_LINK}" "$INSTDIR\${APP_EXE}"
+    ${If} $shortcutState == "owned"
+      StrCpy $desktopShortcut "${APP_LINK}"
+    ${EndIf}
+  ${EndIf}
+  Return
+
+  desktop_create:
+    CreateShortCut "$DESKTOP\$desktopShortcut" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
+    IfErrors desktop_done
+    ${If} $desktopShortcut == "${APP_LINK}"
+      !insertmacro RemoveOwnedPreviewLink "$DESKTOP\${LEGACY_PREVIEW_LINK}" "$INSTDIR\${APP_EXE}"
+    ${ElseIf} $previousDesktopShortcut == "${APP_LINK}"
+      !insertmacro RemoveOwnedPreviewLink "$DESKTOP\${APP_LINK}" "$INSTDIR\${APP_EXE}"
+    ${EndIf}
+  desktop_done:
+FunctionEnd
 
 !macro ReadRuntimeVersion hive view
   SetRegView ${view}
@@ -183,15 +309,28 @@ Section
     ClearErrors
 
     CreateDirectory "$SMPROGRAMS\${PREVIEW_DIR}"
-    CreateShortCut "$DESKTOP\${PREVIEW_NAME}.lnk" "$INSTDIR\${APP_EXE}"
-    CreateShortCut "$SMPROGRAMS\${PREVIEW_DIR}\${PREVIEW_NAME}.lnk" "$INSTDIR\${APP_EXE}"
-    CreateShortCut "$SMPROGRAMS\${PREVIEW_DIR}\卸载 WebView2 预览.lnk" "$INSTDIR\${PREVIEW_UNINSTALLER}"
+    IfErrors registration_failed
+    !insertmacro CreatePreviewLink "$SMPROGRAMS\${PREVIEW_DIR}\${APP_LINK}" "$INSTDIR\${APP_EXE}"
+    IfErrors registration_failed
+    ${If} $shortcutState != "foreign"
+      !insertmacro RemoveOwnedPreviewLink "$SMPROGRAMS\${PREVIEW_DIR}\${LEGACY_PREVIEW_LINK}" "$INSTDIR\${APP_EXE}"
+      IfErrors registration_failed
+    ${EndIf}
+    !insertmacro CreatePreviewLink "$SMPROGRAMS\${PREVIEW_DIR}\${REMOVE_LINK}" "$INSTDIR\${PREVIEW_UNINSTALLER}"
+    IfErrors registration_failed
+    ${If} $shortcutState != "foreign"
+      !insertmacro RemoveOwnedPreviewLink "$SMPROGRAMS\${PREVIEW_DIR}\${LEGACY_PREVIEW_REMOVE_LINK}" "$INSTDIR\${PREVIEW_UNINSTALLER}"
+      IfErrors registration_failed
+    ${EndIf}
+    Call CreatePreviewDesktopShortcut
+    IfErrors registration_failed
     WriteRegStr HKCU "${PREVIEW_UNINSTALL_KEY}" "DisplayName" "${PREVIEW_NAME}"
     WriteRegStr HKCU "${PREVIEW_UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
     WriteRegStr HKCU "${PREVIEW_UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${PREVIEW_UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE},0"
     WriteRegStr HKCU "${PREVIEW_UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\${PREVIEW_UNINSTALLER}"'
     WriteRegStr HKCU "${PREVIEW_UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\${PREVIEW_UNINSTALLER}" /S'
+    WriteRegStr HKCU "${PREVIEW_UNINSTALL_KEY}" "DesktopShortcut" "$desktopShortcut"
     WriteRegDWORD HKCU "${PREVIEW_UNINSTALL_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${PREVIEW_UNINSTALL_KEY}" "NoRepair" 1
     IfErrors registration_failed
@@ -223,15 +362,34 @@ Section "Uninstall"
   SetShellVarContext current
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PREVIEW_DIR}"
   Call un.WaitForPreviewExit
+  !insertmacro GetPublicDesktop
+  # Record only matching links while their targets still exist.
+  Push ""
+  ${If} $DESKTOP != ""
+  ${AndIf} $DESKTOP != "$publicDesktop"
+    ReadRegStr $desktopShortcut HKCU "${PREVIEW_UNINSTALL_KEY}" "DesktopShortcut"
+    ${If} $desktopShortcut == "${APP_LINK}"
+      !insertmacro QueueOwnedPreviewLink "$DESKTOP\${APP_LINK}" "$INSTDIR\${APP_EXE}"
+    ${EndIf}
+    !insertmacro QueueOwnedPreviewLink "$DESKTOP\${LEGACY_PREVIEW_LINK}" "$INSTDIR\${APP_EXE}"
+  ${EndIf}
+  !insertmacro QueueOwnedPreviewLink "$SMPROGRAMS\${PREVIEW_DIR}\${APP_LINK}" "$INSTDIR\${APP_EXE}"
+  !insertmacro QueueOwnedPreviewLink "$SMPROGRAMS\${PREVIEW_DIR}\${REMOVE_LINK}" "$INSTDIR\${PREVIEW_UNINSTALLER}"
+  !insertmacro QueueOwnedPreviewLink "$SMPROGRAMS\${PREVIEW_DIR}\${LEGACY_PREVIEW_LINK}" "$INSTDIR\${APP_EXE}"
+  !insertmacro QueueOwnedPreviewLink "$SMPROGRAMS\${PREVIEW_DIR}\${LEGACY_PREVIEW_REMOVE_LINK}" "$INSTDIR\${PREVIEW_UNINSTALLER}"
   SetOutPath "$TEMP"
   ClearErrors
   RMDir /r "$INSTDIR.pending"
   RMDir /r "$INSTDIR.rollback"
   RMDir /r "$INSTDIR"
   IfFileExists "$INSTDIR\*.*" uninstall_failed
-  Delete "$DESKTOP\${PREVIEW_NAME}.lnk"
-  Delete "$SMPROGRAMS\${PREVIEW_DIR}\${PREVIEW_NAME}.lnk"
-  Delete "$SMPROGRAMS\${PREVIEW_DIR}\卸载 WebView2 预览.lnk"
+  ${Do}
+    Pop $shortcutPath
+    ${If} $shortcutPath == ""
+      ${ExitDo}
+    ${EndIf}
+    Delete "$shortcutPath"
+  ${Loop}
   RMDir "$SMPROGRAMS\${PREVIEW_DIR}"
   DeleteRegKey HKCU "${PREVIEW_UNINSTALL_KEY}"
   SetErrorLevel 0

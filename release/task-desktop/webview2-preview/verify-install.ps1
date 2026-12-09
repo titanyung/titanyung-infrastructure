@@ -12,11 +12,16 @@ $installDir = Join-Path $env:LOCALAPPDATA "Programs/$previewName"
 $profile = Join-Path $env:LOCALAPPDATA "$previewName/WebView2Profile"
 $app = Join-Path $installDir 'TaskWebView2Preview.exe'
 $uninstaller = Join-Path $installDir 'Uninstall Titanyung Task WebView2 Preview.exe'
-$shortcutName = '任务管理系统 WebView2 预览.lnk'
+$shortcutName = '任务管理系统.lnk'
+$previousShortcutName = '任务管理系统 WebView2 预览.lnk'
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) $shortcutName
+$previousDesktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) $previousShortcutName
+$publicDesktopLink = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) $shortcutName
 $startFolder = Join-Path ([Environment]::GetFolderPath('Programs')) $previewName
 $startLink = Join-Path $startFolder $shortcutName
-$removeLink = Join-Path $startFolder '卸载 WebView2 预览.lnk'
+$removeLink = Join-Path $startFolder '卸载任务管理系统.lnk'
+$previousStartLink = Join-Path $startFolder $previousShortcutName
+$previousRemoveLink = Join-Path $startFolder '卸载 WebView2 预览.lnk'
 $arp = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TitanyungTaskWebView2Preview'
 
 function Invoke-CheckedProcess {
@@ -47,9 +52,10 @@ function Assert-Shortcut {
 }
 
 function Remove-PreviewAndWait {
+    param([string]$OwnedDesktopLink = $desktopLink)
     Invoke-CheckedProcess $uninstaller '/S' 90000
     # The NSIS child cleans shortcuts and registry entries after removing the original executable.
-    $entries = @($app, $uninstaller, $desktopLink, $startLink, $removeLink, $arp)
+    $entries = @($app, $uninstaller, $OwnedDesktopLink, $startLink, $removeLink, $arp)
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     $remaining = @($entries | Where-Object { Test-Path -LiteralPath $_ })
     while ($remaining.Count -gt 0 -and [DateTime]::UtcNow -lt $deadline) {
@@ -59,7 +65,7 @@ function Remove-PreviewAndWait {
     if ($remaining.Count -gt 0) { throw "Uninstall left these items: $($remaining -join ', ')" }
 }
 
-foreach ($path in @($installDir, $profile, $desktopLink, $startLink, $removeLink, $arp)) {
+foreach ($path in @($installDir, $profile, $desktopLink, $previousDesktopLink, $publicDesktopLink, $startFolder, $arp)) {
     if (Test-Path -LiteralPath $path) { throw "The installer check needs a fresh Windows user. Found $path" }
 }
 
@@ -76,8 +82,13 @@ Assert-Shortcut $desktopLink $app
 Assert-Shortcut $startLink $app
 Assert-Shortcut $removeLink $uninstaller
 if (-not (Test-Path -LiteralPath $arp)) { throw 'Missing preview entry in Apps & features' }
-if ($ExpectedVersion -and (Get-ItemProperty -LiteralPath $arp).DisplayVersion -ne $ExpectedVersion) {
+$registration = Get-ItemProperty -LiteralPath $arp
+if ($ExpectedVersion -and $registration.DisplayVersion -ne $ExpectedVersion) {
     throw "Installed preview version is not $ExpectedVersion"
+}
+if ($registration.DisplayName -ne '任务管理系统' -or $registration.DesktopShortcut -ne $shortcutName -or
+    $registration.DisplayIcon -ne "$app,0" -or (Get-Item -LiteralPath $app).VersionInfo.ProductName -ne '任务管理系统') {
+    throw 'The installed application name, shortcut or icon registration did not match'
 }
 
 $env:TASK_WEBVIEW2_SMOKE_REPORT = Join-Path $env:RUNNER_TEMP "task-webview2-smoke-$([guid]::NewGuid()).json"
@@ -91,7 +102,7 @@ try {
     }
 }
 if (-not $smoke.passed -or -not $smoke.runtimeVersion) { throw 'Installed app smoke test did not pass' }
-foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'linksOpenInNewWindow', 'scriptPopupOpensInNewWindow', 'nativeBackNavigation', 'reloadNavigation', 'directTelevisionNavigation', 'workbenchWindowPreserved', 'narrowChromeFits')) {
+foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'linksOpenInNewWindow', 'scriptPopupOpensInNewWindow', 'nativeBackNavigation', 'reloadNavigation', 'televisionFromDashboard', 'brandingRestored', 'workbenchWindowPreserved', 'narrowChromeFits')) {
     if ($smoke.checks.$check -ne $true) { throw "Missing installed app check $check" }
 }
 
@@ -135,15 +146,42 @@ if ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -ne 'preserve this pro
 
 if ($PreviousSetup) {
     Invoke-CheckedProcess (Resolve-Path -LiteralPath $PreviousSetup).Path '/S' 180000
+    Assert-Shortcut $previousDesktopLink $app
+    Assert-Shortcut $previousStartLink $app
+    Assert-Shortcut $previousRemoveLink $uninstaller
     $previousApp = (Get-FileHash -LiteralPath $app).Hash
     if ($previousApp -eq $before) { throw 'Expected a different prior app executable for the upgrade check' }
     Invoke-CheckedProcess $Setup '/S' 180000
     Assert-Shortcut $desktopLink $app
+    Assert-Shortcut $startLink $app
+    Assert-Shortcut $removeLink $uninstaller
+    foreach ($path in @($previousDesktopLink, $previousStartLink, $previousRemoveLink)) {
+        if (Test-Path -LiteralPath $path) { throw "Upgrade left a shortcut under the old preview name: $path" }
+    }
     if ((Get-FileHash -LiteralPath $app).Hash -ne $before) { throw 'Upgrade failed to install the verified new executable' }
     if ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -ne 'preserve this profile') { throw 'Upgrade lost the existing WebView2 profile' }
     Remove-PreviewAndWait
-    Write-Output 'VERIFIED Upgrade from the previous preview and preserved its WebView2 profile'
+    Write-Output 'VERIFIED Upgrade renamed the preview shortcuts and preserved its WebView2 profile'
 }
+
+$fixtureLink = Join-Path $env:RUNNER_TEMP 'unowned-task-shortcut.lnk'
+$fixture = (New-Object -ComObject WScript.Shell).CreateShortcut($fixtureLink)
+$fixture.TargetPath = Join-Path $env:SystemRoot 'System32/where.exe'
+$fixture.Save()
+Copy-Item -LiteralPath $fixtureLink -Destination $desktopLink
+Copy-Item -LiteralPath $fixtureLink -Destination $publicDesktopLink
+$fixtureHash = (Get-FileHash -LiteralPath $fixtureLink).Hash
+Invoke-CheckedProcess $Setup '/S' 180000
+Assert-Shortcut $previousDesktopLink $app
+Assert-Shortcut $startLink $app
+if ((Get-ItemProperty -LiteralPath $arp).DesktopShortcut -ne $previousShortcutName) {
+    throw 'Installer did not record its own desktop alias when the old name was occupied'
+}
+Remove-PreviewAndWait -OwnedDesktopLink $previousDesktopLink
+foreach ($path in @($desktopLink, $publicDesktopLink)) {
+    if ((Get-FileHash -LiteralPath $path).Hash -ne $fixtureHash) { throw "A pre-existing shortcut changed at $path" }
+}
+Write-Output 'VERIFIED Existing same-name desktop shortcuts were preserved in both scopes'
 
 $productionAfter = @($productionPaths | ForEach-Object { Test-Path -LiteralPath $_ })
 if (Compare-Object $productionBefore $productionAfter -SyncWindow 0) { throw 'Preview touched a production app path' }

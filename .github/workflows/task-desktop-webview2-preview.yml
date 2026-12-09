@@ -9,8 +9,8 @@ permissions:
   contents: read
   actions: read
 env:
-  PREVIEW_VERSION: '3.1.3'
-  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.3-windows-x64.exe
+  PREVIEW_VERSION: '3.1.4'
+  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.4-windows-x64.exe
 jobs:
   windows-installer:
     runs-on: windows-2025
@@ -29,6 +29,10 @@ jobs:
         run: |
           $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
           $app = Join-Path $layout 'app'
+          $icon = 'release/task-desktop/webview2-preview/app/Task.ico'
+          if ((Get-FileHash -LiteralPath $icon).Hash.ToLowerInvariant() -ne 'b5d81c93892f9cceb990beb5088afafd87e3d808197f67d4c5347e5e6299cbec') {
+            throw 'The application icon differs from the original Windows task application'
+          }
           dotnet publish release/task-desktop/webview2-preview/app/TaskWebView2Preview.csproj -c Release -r win-x64 --self-contained true -o $app -p:DebugType=None -p:DebugSymbols=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path -LiteralPath (Join-Path $app 'TaskWebView2Preview.exe'))) { throw 'Published app executable is missing' }
@@ -70,10 +74,10 @@ jobs:
           $deliverables = Join-Path $layout 'deliverables'
           $setup = Join-Path $deliverables $env:PREVIEW_SETUP_NAME
           $previous = Join-Path $layout 'previous'
-          gh run download 48225554744 --repo $env:GITHUB_REPOSITORY --name Titanyung-Task-WebView2-Preview-windows-x64 --dir $previous
+          gh run download 48234544747 --repo $env:GITHUB_REPOSITORY --name Titanyung-Task-WebView2-Preview-windows-x64 --dir $previous
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $previousSetup = Join-Path $previous 'Titanyung-Task-WebView2-Preview-Setup-windows-x64.exe'
-          if ((Get-FileHash -LiteralPath $previousSetup).Hash.ToLowerInvariant() -ne 'f3f55cbf3a485d6dfaa9b590ddaa576f61d6b2221fed0f56554f11443ec6016f') {
+          $previousSetup = Join-Path $previous 'Titanyung-Task-WebView2-Preview-Setup-3.1.3-windows-x64.exe'
+          if ((Get-FileHash -LiteralPath $previousSetup).Hash.ToLowerInvariant() -ne 'd56ac203d413b5786b7e1c778c4ac7d1e5ad37b959288601d42e685c119d970b') {
             throw 'The previous installer differs from the original preview'
           }
           $env:TASK_WEBVIEW2_SMOKE_CAPTURE_DIR = $deliverables
@@ -112,12 +116,12 @@ jobs:
           $secondary = Join-Path $deliverables 'WebView2-preview-secondary.png'
           $notes = Join-Path $deliverables 'draft-notes.md'
           @(
-            'Windows x64 WebView2 预览。改用紧凑的深色界面，网页打开的新窗口由任务管理系统承载。'
+            '任务管理系统 Windows x64 预览。恢复原版图标。顶栏显示返回、前进、刷新和页面信息，从导航看板打开 TVB。'
             ''
             '可直接升级先前的 WebView2 预览，保留已有浏览资料。内含 .NET 和 WebView2 离线运行时。'
             ''
             "Windows 验证记录：https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           ) | Set-Content -LiteralPath $notes -Encoding utf8
           $tag = "webview2-preview-$env:PREVIEW_VERSION-$($env:GITHUB_SHA.Substring(0, 7))"
-          gh release create $tag $setup "$setup.sha256" $workbench $secondary --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title "Titanyung Task WebView2 Preview $env:PREVIEW_VERSION" --notes-file $notes
+          gh release create $tag $setup "$setup.sha256" $workbench $secondary --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title "任务管理系统 $env:PREVIEW_VERSION" --notes-file $notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -7,8 +7,6 @@ internal sealed class NavigationChrome : Panel
     private readonly ChromeButton _back = new("BackButton", "返回", ChromeGlyph.Back);
     private readonly ChromeButton _forward = new("ForwardButton", "前进", ChromeGlyph.Forward);
     private readonly ChromeButton _reload = new("ReloadButton", "刷新", ChromeGlyph.Reload);
-    private readonly ChromeButton _workbench = new("WorkbenchButton", "任务工作台", ChromeGlyph.Workbench, "工作台");
-    private readonly ChromeButton _television = new("TelevisionButton", "打开 TVB 翡翠台", ChromeGlyph.Television, "TVB 翡翠台", primary: true);
     private readonly Label _title = new()
     {
         Name = "PageTitle",
@@ -23,12 +21,11 @@ internal sealed class NavigationChrome : Panel
         UseMnemonic = false,
         TextAlign = ContentAlignment.MiddleLeft
     };
-    private readonly Font _buttonFont = PreviewTheme.CreateFont(9.5f, FontStyle.Bold);
     private readonly Font _titleFont = PreviewTheme.CreateFont(10.25f, FontStyle.Bold);
     private readonly Font _detailsFont = PreviewTheme.CreateFont(8.5f);
     private readonly ToolTip _toolTip = new();
 
-    public NavigationChrome(Action back, Action forward, Action reload, Action workbench, Func<Task> television)
+    public NavigationChrome(Action back, Action forward, Action reload)
     {
         Name = "NavigationChrome";
         AccessibleName = "网页导航";
@@ -40,29 +37,23 @@ internal sealed class NavigationChrome : Panel
         _back.Click += (_, _) => back();
         _forward.Click += (_, _) => forward();
         _reload.Click += (_, _) => reload();
-        _workbench.Click += (_, _) => workbench();
-        _television.Click += async (_, _) => await television();
         _title.Font = _titleFont;
         _details.Font = _detailsFont;
-        foreach (var button in new[] { _back, _forward, _reload, _workbench, _television })
-            button.Font = _buttonFont;
 
         _toolTip.SetToolTip(_back, "返回（Alt + ←）");
         _toolTip.SetToolTip(_forward, "前进（Alt + →）");
         _toolTip.SetToolTip(_reload, "刷新（F5）");
-        _toolTip.SetToolTip(_workbench, "切换到任务工作台（Alt + Home）");
-        _toolTip.SetToolTip(_television, "在独立窗口打开或切换到 TVB 翡翠台");
-        Controls.AddRange([_back, _forward, _reload, _title, _details, _workbench, _television]);
+        Controls.AddRange([_back, _forward, _reload, _title, _details]);
         ApplyPalette();
     }
 
-    public void SetState(bool back, bool forward, bool reload, bool workbench, bool television)
+    public int NavigationButtonCount => Controls.OfType<Button>().Count();
+
+    public void SetState(bool back, bool forward, bool reload)
     {
         _back.Enabled = back;
         _forward.Enabled = forward;
         _reload.Enabled = reload;
-        _workbench.Enabled = workbench;
-        _television.Enabled = television;
     }
 
     public void SetPage(string title, string origin, string status)
@@ -105,15 +96,8 @@ internal sealed class NavigationChrome : Panel
             left += buttonHeight + gap;
         }
 
-        var televisionWidth = ActionWidth(_television, 118);
-        var workbenchWidth = ActionWidth(_workbench, 88);
-        var right = ClientSize.Width - padding;
-        _television.SetBounds(right - televisionWidth, top, televisionWidth, buttonHeight);
-        right = _television.Left - Pixels(8);
-        _workbench.SetBounds(right - workbenchWidth, top, workbenchWidth, buttonHeight);
-
         var identityLeft = left + Pixels(12);
-        var identityWidth = Math.Max(0, _workbench.Left - Pixels(14) - identityLeft);
+        var identityWidth = Math.Max(0, ClientSize.Width - padding - identityLeft);
         var showDetails = _details.Text.Length != 0;
         _title.SetBounds(identityLeft, showDetails ? Pixels(8) : 0, identityWidth,
             showDetails ? Pixels(21) : Height);
@@ -136,33 +120,26 @@ internal sealed class NavigationChrome : Panel
         if (!disposing)
             return;
         _toolTip.Dispose();
-        _buttonFont.Dispose();
         _titleFont.Dispose();
         _detailsFont.Dispose();
     }
 
-    private int ActionWidth(ChromeButton button, int minimum) =>
-        Math.Max(Pixels(minimum), TextRenderer.MeasureText(button.Text, button.Font).Width + Pixels(42));
-
     private int Pixels(int logical) => (logical * DeviceDpi + 48) / 96;
 
-    private enum ChromeGlyph { Back, Forward, Reload, Workbench, Television }
+    private enum ChromeGlyph { Back, Forward, Reload }
 
     private sealed class ChromeButton : Button
     {
         private readonly ChromeGlyph _glyph;
-        private readonly bool _primary;
         private bool _hover;
         private bool _pressed;
 
-        public ChromeButton(string name, string accessibleName, ChromeGlyph glyph, string label = "", bool primary = false)
+        public ChromeButton(string name, string accessibleName, ChromeGlyph glyph)
         {
             Name = name;
             AccessibleName = accessibleName;
             AccessibleRole = AccessibleRole.PushButton;
-            Text = label;
             _glyph = glyph;
-            _primary = primary;
             UseMnemonic = false;
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
@@ -215,12 +192,7 @@ internal sealed class NavigationChrome : Panel
             using var path = RoundedRectangle(inset, Pixels(8));
             using var fill = new SolidBrush(background);
             graphics.FillPath(fill, path);
-            if (Text.Length != 0 && Enabled && !_primary)
-            {
-                using var border = new Pen(PreviewTheme.Border);
-                graphics.DrawPath(border, path);
-            }
-            var highlighted = _primary || (PreviewTheme.IsHighContrast && (_hover || _pressed));
+            var highlighted = PreviewTheme.IsHighContrast && (_hover || _pressed);
             var foreground = Enabled
                 ? (highlighted ? PreviewTheme.AccentText : PreviewTheme.Text)
                 : PreviewTheme.DisabledText;
@@ -231,28 +203,19 @@ internal sealed class NavigationChrome : Panel
             }
 
             var iconSize = Pixels(16);
-            var iconOffset = Text.Length == 0 ? (Width - iconSize) / 2 : Pixels(11);
+            var iconOffset = (Width - iconSize) / 2;
             DrawGlyph(graphics, new Rectangle(iconOffset, (Height - iconSize) / 2, iconSize, iconSize), foreground);
-            if (Text.Length != 0)
-            {
-                var textLeft = iconOffset + iconSize + Pixels(7);
-                TextRenderer.DrawText(graphics, Text, Font, new Rectangle(textLeft, 0, Width - textLeft - Pixels(8), Height),
-                    foreground, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
-                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-            }
         }
 
         private Color ButtonBackground()
         {
             if (!Enabled)
                 return PreviewTheme.Window;
-            if (_primary)
-                return _pressed ? PreviewTheme.AccentPressed : _hover ? PreviewTheme.AccentHover : PreviewTheme.Accent;
             if (_pressed)
                 return PreviewTheme.SurfacePressed;
             if (_hover)
                 return PreviewTheme.SurfaceHover;
-            return Text.Length == 0 ? PreviewTheme.Window : PreviewTheme.Surface;
+            return PreviewTheme.Window;
         }
 
         private void DrawGlyph(Graphics graphics, Rectangle bounds, Color foreground)
@@ -279,15 +242,6 @@ internal sealed class NavigationChrome : Panel
                     var arc = new RectangleF(At(2, 2), new SizeF(bounds.Width * .75f, bounds.Height * .75f));
                     graphics.DrawArc(pen, arc, 45, 275);
                     Stroke(At(14, 2), At(14, 6), At(10, 6));
-                    break;
-                case ChromeGlyph.Workbench:
-                    Stroke(At(1.5f, 7), At(8, 2), At(14.5f, 7));
-                    Stroke(At(3.5f, 7), At(3.5f, 14), At(12.5f, 14), At(12.5f, 7));
-                    break;
-                case ChromeGlyph.Television:
-                    var monitor = new RectangleF(At(1.5f, 3.5f), new SizeF(bounds.Width * .8125f, bounds.Height * .625f));
-                    graphics.DrawRectangle(pen, monitor.X, monitor.Y, monitor.Width, monitor.Height);
-                    Stroke(At(6.5f, 6), At(10.5f, 8.5f), At(6.5f, 11), At(6.5f, 6));
                     break;
             }
         }

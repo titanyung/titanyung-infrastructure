@@ -4,7 +4,15 @@ namespace Titanyung.WebView2Preview;
 
 internal static class PreviewTheme
 {
+    public const string AppName = "任务管理系统";
     private const int UseImmersiveDarkMode = 20;
+    private static readonly Lazy<Icon> TaskIcon = new(() =>
+    {
+        using var stream = typeof(PreviewTheme).Assembly.GetManifestResourceStream("Titanyung.WebView2Preview.Task.ico")
+            ?? throw new InvalidOperationException("The application icon resource is missing.");
+        using var icon = new Icon(stream);
+        return (Icon)icon.Clone();
+    });
 
     public static bool IsHighContrast => SystemInformation.HighContrast;
 
@@ -28,6 +36,8 @@ internal static class PreviewTheme
 
     public static Font CreateFont(float sizeInPoints, FontStyle style = FontStyle.Regular) =>
         new("Segoe UI", sizeInPoints, style, GraphicsUnit.Point);
+
+    public static Icon WindowIcon => TaskIcon.Value;
 
     public static void ApplyTitleBar(Form form)
     {

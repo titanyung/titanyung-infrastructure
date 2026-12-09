@@ -33,7 +33,8 @@ internal sealed class SmokeChecks
     public bool ScriptPopupOpensInNewWindow { get; set; }
     public bool NativeBackNavigation { get; set; }
     public bool ReloadNavigation { get; set; }
-    public bool DirectTelevisionNavigation { get; set; }
+    public bool TelevisionFromDashboard { get; set; }
+    public bool BrandingRestored { get; set; }
     public bool WorkbenchWindowPreserved { get; set; }
     public bool NarrowChromeFits { get; set; }
 }
@@ -73,6 +74,7 @@ internal sealed class SmokeTest : IDisposable
     public SmokeReport Report { get; }
     public string ProfilePath => Path.Combine(_temporaryPath, "WebView2Profile");
     public string WorkbenchAddress => _fixture.Address("127.0.0.1", "/workbench");
+    public string DashboardAddress => _fixture.Address("localhost", "/dashboard");
     public string TelevisionAddress => _fixture.Address("localhost", "/live");
 
     public bool IsFixtureUri(Uri uri) =>
@@ -140,54 +142,54 @@ internal sealed class SmokeTest : IDisposable
         Report.Checks.SecureOrigin = true;
 
         Report.Stage = "link-opens-in-new-window";
-        await ClickAsync(workbench, "television", cancellation);
-        var linkWindow = await WaitForWindowAsync(() => window.LastOpenedWindow, cancellation);
-        var tv = await WaitForDocumentAsync(linkWindow, TelevisionAddress, "main-video", cancellation);
-        if (linkWindow.Handle == window.Handle || tv == workbench || window.BrowserWindowCount != 2 || workbench.Source != WorkbenchAddress)
+        await ClickAsync(workbench, "dashboard", cancellation);
+        var dashboardWindow = await WaitForWindowAsync(() => window.LastOpenedWindow, cancellation);
+        var dashboard = await WaitForDocumentAsync(dashboardWindow, DashboardAddress, "dashboard-view", cancellation);
+        if (dashboardWindow.Handle == window.Handle || dashboard == workbench || window.BrowserWindowCount != 2 || workbench.Source != WorkbenchAddress)
             throw new InvalidOperationException("The workbench link did not leave its original page in a separate app window.");
         Report.Checks.LinksOpenInNewWindow = true;
+
+        Report.Stage = "television-link-from-dashboard";
+        await ClickAsync(dashboard, "television", cancellation);
+        var televisionWindow = await WaitForWindowAsync(() => dashboardWindow.LastOpenedWindow, cancellation);
+        var tv = await WaitForDocumentAsync(televisionWindow, TelevisionAddress, "main-video", cancellation);
+        if (televisionWindow.Handle == dashboardWindow.Handle || tv == dashboard || window.BrowserWindowCount != 3 || dashboard.Source != DashboardAddress)
+            throw new InvalidOperationException("The dashboard television link did not open its own window.");
+        Report.Checks.TelevisionFromDashboard = true;
+        if (window.Text != PreviewTheme.AppName || !televisionWindow.Text.EndsWith(" · " + PreviewTheme.AppName, StringComparison.Ordinal) ||
+            window.Icon != PreviewTheme.WindowIcon || televisionWindow.Icon != PreviewTheme.WindowIcon ||
+            window.NavigationButtonCount != 3 || televisionWindow.NavigationButtonCount != 3)
+            throw new InvalidOperationException("The installed application name, icon or navigation controls do not match.");
+        Report.Checks.BrandingRestored = true;
 
         Report.Stage = "back-navigation";
         await ClickAsync(tv, "next", cancellation);
         var nextPage = _fixture.Address("localhost", "/live/next");
-        await WaitForDocumentAsync(linkWindow, nextPage, "next-video", cancellation);
+        await WaitForDocumentAsync(televisionWindow, nextPage, "next-video", cancellation);
         if (!tv.CanGoBack)
             throw new InvalidOperationException("The embedded TV tab has no back history.");
-        linkWindow.GoBack();
-        var returned = await WaitForDocumentAsync(linkWindow, TelevisionAddress, "main-video", cancellation);
+        televisionWindow.GoBack();
+        var returned = await WaitForDocumentAsync(televisionWindow, TelevisionAddress, "main-video", cancellation);
         if (returned != tv)
             throw new InvalidOperationException("Back did not reuse the embedded TV tab.");
         Report.Checks.NativeBackNavigation = true;
 
         Report.Stage = "reload-navigation";
         var previousRequests = _fixture.MainTelevisionRequests;
-        linkWindow.Reload();
+        televisionWindow.Reload();
         while (_fixture.MainTelevisionRequests == previousRequests)
             await Task.Delay(100, cancellation);
-        await WaitForDocumentAsync(linkWindow, TelevisionAddress, "main-video", cancellation);
+        await WaitForDocumentAsync(televisionWindow, TelevisionAddress, "main-video", cancellation);
         Report.Checks.ReloadNavigation = true;
 
         Report.Stage = "script-popup-opens-in-new-window";
         await EvaluateWithGestureAsync(tv, $"window.open({JsonSerializer.Serialize(nextPage)}, '_blank')", cancellation);
-        var scriptWindow = await WaitForWindowAsync(() =>
-        {
-            var popup = linkWindow.LastOpenedWindow;
-            return popup == linkWindow ? null : popup;
-        }, cancellation);
+        var scriptWindow = await WaitForWindowAsync(() => televisionWindow.LastOpenedWindow, cancellation);
         await WaitForDocumentAsync(scriptWindow, nextPage, "next-video", cancellation);
-        if (scriptWindow == window || scriptWindow == linkWindow || window.BrowserWindowCount != 3 || tv.Source != TelevisionAddress)
+        if (scriptWindow == window || scriptWindow == televisionWindow || window.BrowserWindowCount != 4 || tv.Source != TelevisionAddress)
             throw new InvalidOperationException("A scripted popup did not open independently of its source page.");
         Report.Checks.ScriptPopupOpensInNewWindow = true;
         scriptWindow.Close();
-        linkWindow.Close();
-
-        Report.Stage = "direct-television-navigation";
-        await window.OpenTelevisionAsync().WaitAsync(cancellation);
-        var televisionWindow = await WaitForWindowAsync(() => window.TelevisionWindow, cancellation);
-        await WaitForDocumentAsync(televisionWindow, TelevisionAddress, "main-video", cancellation);
-        if (window.BrowserWindowCount != 2 || workbench.Source != WorkbenchAddress)
-            throw new InvalidOperationException("The TVB action replaced the workbench or did not open its own window.");
-        Report.Checks.DirectTelevisionNavigation = true;
 
         Report.Stage = "workbench-return";
         window.Close();
@@ -195,7 +197,7 @@ internal sealed class SmokeTest : IDisposable
             throw new InvalidOperationException("Closing the workbench also affected the independent TVB window.");
         televisionWindow.OpenWorkbench();
         var workbenchAgain = await WaitForDocumentAsync(window, WorkbenchAddress, "workbench", cancellation);
-        if (!window.Visible || workbenchAgain != workbench || window.BrowserWindowCount != 2 || televisionWindow.IsDisposed)
+        if (!window.Visible || workbenchAgain != workbench || window.BrowserWindowCount != 3 || televisionWindow.IsDisposed)
             throw new InvalidOperationException("Returning to the workbench did not preserve both windows.");
         Report.Checks.WorkbenchWindowPreserved = true;
 
@@ -203,6 +205,7 @@ internal sealed class SmokeTest : IDisposable
         await VerifyLayoutAsync(window, televisionWindow, cancellation);
         Report.Checks.NarrowChromeFits = true;
         televisionWindow.Close();
+        dashboardWindow.Close();
 
         Report.Stage = "complete";
         Report.Passed = true;
@@ -417,13 +420,17 @@ internal sealed class SmokeTest : IDisposable
                         case "/workbench" when authenticated:
                             Interlocked.Exchange(ref _workbenchAuthenticated, 1);
                             status = "200 OK";
-                            body = $"<h1 id='workbench'>任务工作台</h1><a id='television' href='{Address("localhost", "/live")}' target='_blank' rel='noopener'>在新窗口打开 TVB</a>";
+                            body = $"<h1 id='workbench'>任务管理系统</h1><a id='dashboard' href='{Address("localhost", "/dashboard")}' target='_blank' rel='noopener'>导航看板</a>";
                             break;
                         case "/workbench":
                             Interlocked.Increment(ref _workbenchChallenges);
                             status = "401 Unauthorized";
                             extra = "WWW-Authenticate: Basic realm=\"Preview fixture\"\r\n";
                             body = "Fixture authentication required";
+                            break;
+                        case "/dashboard":
+                            status = "200 OK";
+                            body = "<h1 id='dashboard-view'>导航看板</h1><a id='television' href='/live' target='_blank' rel='noopener'>TVB 翡翠台</a>";
                             break;
                         case "/live":
                             Interlocked.Increment(ref _mainTelevisionRequests);
@@ -440,7 +447,12 @@ internal sealed class SmokeTest : IDisposable
                             break;
                     }
 
-                    var title = path == "/workbench" ? "任务工作台" : "TVB 翡翠台";
+                    var title = path switch
+                    {
+                        "/workbench" => "任务管理系统",
+                        "/dashboard" => "导航看板",
+                        _ => "TVB 翡翠台"
+                    };
                     var document = Encoding.UTF8.GetBytes("""
                         <!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
                         *{box-sizing:border-box}body{margin:0;background:#10151c;color:#edf1f5;font:16px 'Segoe UI','Microsoft YaHei UI',sans-serif}
