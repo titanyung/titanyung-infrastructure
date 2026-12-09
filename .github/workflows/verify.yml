@@ -1,0 +1,69 @@
+name: Verify the standalone TVB diagnostic on Windows
+on: push
+permissions:
+  contents: read
+jobs:
+  native-diagnostic:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Verify download, real runtime, and profile isolation
+        shell: pwsh
+        run: |
+          $setupName = 'Titanyung-Task-WebView2-Preview-Setup-3.1.7-windows-x64.exe'
+          $diagnosticName = 'Titanyung-Task-TVB-Check.exe'
+          $setup = Join-Path $env:RUNNER_TEMP $setupName
+          $download = Join-Path $env:RUNNER_TEMP $diagnosticName
+          Invoke-WebRequest -Uri "https://media.githubusercontent.com/media/titanyung/titanyung-infrastructure/ab1ee0019d10d91f6abf8570d8c51f4bed210d26/$setupName" -OutFile $setup -TimeoutSec 100
+          if ((Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant() -ne '6a5668aa291092de2e06f2843d55baa4179ed706ca3bb9116a07368dfc576c8e') {
+            throw 'Existing release digest mismatch'
+          }
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA/$diagnosticName" -OutFile $download -TimeoutSec 30
+          $expected = ((Get-Content -LiteralPath "$diagnosticName.sha256" -Raw).Trim() -split '\s+')[0]
+          $observed = (Get-FileHash -LiteralPath $download).Hash.ToLowerInvariant()
+          if ($observed -ne $expected) { throw 'Public diagnostic download digest mismatch' }
+          Write-Output "TVB_DIAGNOSTIC_DOWNLOAD_OK $observed $((Get-Item -LiteralPath $download).Length)"
+
+          $installer = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru
+          if (-not $installer.WaitForExit(140000) -or $installer.ExitCode -ne 0) { throw '3.1.7 test installation failed' }
+          $appPath = Join-Path $env:LOCALAPPDATA 'Programs/Titanyung Task WebView2 Preview'
+          $appFiles = @('TaskWebView2Preview.exe', 'TaskWebView2Preview.dll', 'TaskWebView2Preview.runtimeconfig.json', 'TaskWebView2Preview.deps.json')
+          $before = @{}
+          foreach ($name in $appFiles) {
+            $before[$name] = (Get-FileHash -LiteralPath (Join-Path $appPath $name)).Hash
+          }
+          $profile = Join-Path $env:LOCALAPPDATA 'Titanyung Task WebView2 Preview/WebView2Profile'
+          New-Item -ItemType Directory -Path $profile -Force | Out-Null
+          $sentinel = Join-Path $profile 'test-existing-profile.txt'
+          Set-Content -LiteralPath $sentinel -Value 'original-profile'
+          $env:TASK_TVB_CLIENT_REPORT = Join-Path $env:RUNNER_TEMP 'tvb-diagnostic-report.json'
+          $diagnostic = Start-Process -FilePath $download -ArgumentList '/S' -PassThru
+          try {
+            if (-not $diagnostic.WaitForExit(110000)) { throw 'Diagnostic launcher timed out' }
+            if (-not (Test-Path -LiteralPath $env:TASK_TVB_CLIENT_REPORT)) { throw "No diagnostic report. Exit code $($diagnostic.ExitCode)." }
+            $data = Get-Content -LiteralPath $env:TASK_TVB_CLIENT_REPORT -Raw
+            $report = $data | ConvertFrom-Json
+            if ($diagnostic.ExitCode -ne 0 -or $report.error -or -not $report.runtimeVersion) {
+              throw "Diagnostic startup failed: $data"
+            }
+            $cases = @($report.cases)
+            if ($cases.Count -ne 2 -or -not ($cases | Where-Object { $_.level -eq 'Basic' -and $_.effectiveLevel -eq 'Basic' }) -or
+                -not ($cases | Where-Object { $_.level -eq 'None' -and $_.effectiveLevel -eq 'None' })) {
+              throw "Missing isolation settings in the diagnostic report: $data"
+            }
+            if (@($cases | Where-Object { $_.error -or -not $_.instrumentationReady -or -not $_.syntheticGpt }).Count -ne 0) {
+              throw "Real WebView2 tag comparison failed to run: $data"
+            }
+            foreach ($name in $appFiles) {
+              if ((Get-FileHash -LiteralPath (Join-Path $appPath $name)).Hash -ne $before[$name]) {
+                throw "Original installation was modified: $name"
+              }
+            }
+            if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'original-profile') { throw 'Existing profile was modified' }
+            Write-Output ('TVB_DIAGNOSTIC_WINDOWS_OK ' + ($report | ConvertTo-Json -Depth 12 -Compress))
+          } finally {
+            if (-not $diagnostic.HasExited) { $diagnostic.Kill() }
+          }
