@@ -1,0 +1,108 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Setup)
+
+$ErrorActionPreference = 'Stop'
+$Setup = (Resolve-Path -LiteralPath $Setup).Path
+$previewName = 'Titanyung Task WebView2 Preview'
+$installDir = Join-Path $env:LOCALAPPDATA "Programs/$previewName"
+$profile = Join-Path $env:LOCALAPPDATA "$previewName/WebView2Profile"
+$app = Join-Path $installDir 'TaskWebView2Preview.exe'
+$uninstaller = Join-Path $installDir 'Uninstall Titanyung Task WebView2 Preview.exe'
+$shortcutName = '任务管理系统 WebView2 预览.lnk'
+$desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) $shortcutName
+$startFolder = Join-Path ([Environment]::GetFolderPath('Programs')) $previewName
+$startLink = Join-Path $startFolder $shortcutName
+$removeLink = Join-Path $startFolder '卸载 WebView2 预览.lnk'
+$arp = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TitanyungTaskWebView2Preview'
+
+function Invoke-CheckedProcess {
+    param([string]$Path, [string]$Arguments, [int]$TimeoutMs)
+    $process = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru
+    if (-not $process.WaitForExit($TimeoutMs)) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        throw "Timed out running $(Split-Path -Leaf $Path)"
+    }
+    if ($process.ExitCode -ne 0) {
+        throw "$(Split-Path -Leaf $Path) exited with $($process.ExitCode)"
+    }
+}
+
+function Assert-Shortcut {
+    param([string]$Link, [string]$Target)
+    if (-not (Test-Path -LiteralPath $Link)) { throw "Missing shortcut $Link" }
+    $shell = New-Object -ComObject WScript.Shell
+    if ($shell.CreateShortcut($Link).TargetPath -ne $Target) { throw "Wrong target for $Link" }
+}
+
+foreach ($path in @($installDir, $profile, $desktopLink, $startLink, $removeLink, $arp)) {
+    if (Test-Path -LiteralPath $path) { throw "The installer check needs a fresh Windows user. Found $path" }
+}
+
+$productionPaths = @(
+    (Join-Path $env:ProgramFiles 'Titanyung Task'),
+    (Join-Path $env:LOCALAPPDATA 'Programs/Titanyung Task'),
+    (Join-Path $env:LOCALAPPDATA 'Titanyung Task'),
+    (Join-Path $env:APPDATA 'Titanyung Task')
+)
+$productionBefore = @($productionPaths | ForEach-Object { Test-Path -LiteralPath $_ })
+
+Invoke-CheckedProcess $Setup '/S' 180000
+Assert-Shortcut $desktopLink $app
+Assert-Shortcut $startLink $app
+Assert-Shortcut $removeLink $uninstaller
+if (-not (Test-Path -LiteralPath $arp)) { throw 'Missing preview entry in Apps & features' }
+
+$env:TASK_WEBVIEW2_SMOKE_REPORT = Join-Path $env:RUNNER_TEMP "task-webview2-smoke-$([guid]::NewGuid()).json"
+$smoke = $null
+try {
+    Invoke-CheckedProcess $app '--smoke-test' 120000
+} finally {
+    if (Test-Path -LiteralPath $env:TASK_WEBVIEW2_SMOKE_REPORT) {
+        $smoke = Get-Content -LiteralPath $env:TASK_WEBVIEW2_SMOKE_REPORT -Raw | ConvertFrom-Json
+        Write-Output ('WEBVIEW2_INSTALLED_SMOKE ' + ($smoke | ConvertTo-Json -Depth 8 -Compress))
+    }
+}
+if (-not $smoke.passed -or -not $smoke.runtimeVersion) { throw 'Installed app smoke test did not pass' }
+foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'popupEmbedded', 'nativeBackNavigation', 'reloadNavigation', 'directTelevisionNavigation', 'workbenchInSameWindow')) {
+    if ($smoke.checks.$check -ne $true) { throw "Missing installed app check $check" }
+}
+
+$previewProcess = Start-Process -FilePath $app -PassThru
+try {
+    if ($previewProcess.WaitForExit(1000)) { throw 'Preview exited during normal startup' }
+    $blockedSetup = Start-Process -FilePath $Setup -ArgumentList '/S' -PassThru
+    if (-not $blockedSetup.WaitForExit(30000)) {
+        Stop-Process -Id $blockedSetup.Id -Force -ErrorAction SilentlyContinue
+        throw 'Setup did not respond to an open preview'
+    }
+    if ($blockedSetup.ExitCode -ne 3) { throw "Expected setup to detect the running preview, got $($blockedSetup.ExitCode)" }
+} finally {
+    if (-not $previewProcess.HasExited) {
+        if (-not $previewProcess.CloseMainWindow() -or -not $previewProcess.WaitForExit(6000)) {
+            Stop-Process -Id $previewProcess.Id -Force -ErrorAction SilentlyContinue
+            $null = $previewProcess.WaitForExit(6000)
+        }
+    }
+}
+
+New-Item -ItemType Directory -Path $profile -Force | Out-Null
+$profileMarker = Join-Path $profile 'verification-marker.txt'
+Set-Content -LiteralPath $profileMarker -Value 'preserve this profile'
+$before = (Get-FileHash -LiteralPath $app).Hash
+Invoke-CheckedProcess $Setup '/S' 180000
+Assert-Shortcut $desktopLink $app
+if ((Get-FileHash -LiteralPath $app).Hash -ne $before) { throw 'Reinstall changed the app executable' }
+if ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -ne 'preserve this profile') { throw 'Reinstall lost the app profile' }
+
+Invoke-CheckedProcess $uninstaller '/S' 90000
+$deadline = [DateTime]::UtcNow.AddSeconds(20)
+while ((Test-Path -LiteralPath $uninstaller) -and [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 250
+}
+foreach ($path in @($app, $uninstaller, $desktopLink, $startLink, $removeLink, $arp)) {
+    if (Test-Path -LiteralPath $path) { throw "Uninstall did not remove $path" }
+}
+if ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -ne 'preserve this profile') { throw 'Uninstall lost the app profile' }
+$productionAfter = @($productionPaths | ForEach-Object { Test-Path -LiteralPath $_ })
+if (Compare-Object $productionBefore $productionAfter -SyncWindow 0) { throw 'Preview touched a production app path' }
+Write-Output 'VERIFIED Fresh install, shortcuts, embedded WebView2, running-app detection, reinstall, uninstall and profile preservation'

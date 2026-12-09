@@ -1,0 +1,68 @@
+name: Build Windows WebView2 preview installer
+on:
+  push:
+    branches: [codex/task-desktop-webview2-preview]
+    paths:
+      - '.github/workflows/task-desktop-webview2-preview.yml'
+      - 'release/task-desktop/webview2-preview/**'
+permissions:
+  contents: read
+jobs:
+  windows-installer:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the preview source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Publish the self-contained Windows x64 app
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $app = Join-Path $layout 'app'
+          dotnet publish release/task-desktop/webview2-preview/app/TaskWebView2Preview.csproj -c Release -r win-x64 --self-contained true -o $app -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath (Join-Path $app 'TaskWebView2Preview.exe'))) { throw 'Published app executable is missing' }
+      - name: Obtain and verify the official WebView2 offline runtime installer
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $redist = Join-Path $layout 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile $redist -TimeoutSec 180
+          $signature = Get-AuthenticodeSignature -LiteralPath $redist
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation(?:,|$)') {
+            throw 'Expected the authentic Microsoft WebView2 Evergreen x64 redistributable'
+          }
+          Write-Output "Verified Microsoft runtime installer SHA-256 $((Get-FileHash -LiteralPath $redist).Hash)"
+      - name: Build the full NSIS installer
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $app = Join-Path $layout 'app'
+          $redist = Join-Path $layout 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          $deliverables = Join-Path $layout 'deliverables'
+          New-Item -ItemType Directory -Path $deliverables | Out-Null
+          $setup = Join-Path $deliverables 'Titanyung-Task-WebView2-Preview-Setup-windows-x64.exe'
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler /WX /V3 /INPUTCHARSET UTF8 "/DAPP_SOURCE_DIR=$app" "/DWEBVIEW2_RUNTIME_INSTALLER=$redist" "/DOUTPUT_FILE=$setup" release/task-desktop/webview2-preview/installer/installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $(Split-Path -Leaf $setup)" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
+          Write-Output "SETUP_SHA256 $digest $((Get-Item -LiteralPath $setup).Length)"
+      - name: Install, launch, reinstall, and uninstall the exact package
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview/deliverables/Titanyung-Task-WebView2-Preview-Setup-windows-x64.exe'
+          ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup
+      - name: Upload the verified installer and SHA-256
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Titanyung-Task-WebView2-Preview-windows-x64
+          path: ${{ runner.temp }}/TaskWebView2Preview/deliverables/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
