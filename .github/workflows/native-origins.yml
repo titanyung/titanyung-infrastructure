@@ -1,0 +1,27 @@
+name: Compare official Jade entry origins in WebView2
+on: push
+permissions:
+  contents: read
+jobs:
+  origins:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Run the public Jade origin comparison with fresh Basic profiles
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'jade-build'
+          dotnet publish native/TaskTvbClientDiagnostics.csproj -c Release -r win-x64 --self-contained true -o $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TASK_TVB_CLIENT_REPORT = Join-Path $env:RUNNER_TEMP 'jade-origins.json'
+          $app = Start-Process -FilePath (Join-Path $output 'TaskWebView2Preview.exe') -PassThru
+          try {
+            if (-not $app.WaitForExit(85000)) { throw 'Jade origin comparison timed out' }
+            if (-not (Test-Path -LiteralPath $env:TASK_TVB_CLIENT_REPORT)) { throw 'Missing origin report' }
+            Write-Output ('JADE_ORIGINS_RESULT ' + ((Get-Content -LiteralPath $env:TASK_TVB_CLIENT_REPORT -Raw | ConvertFrom-Json) | ConvertTo-Json -Depth 14 -Compress))
+          } finally {
+            if (-not $app.HasExited) { $app.Kill() }
+          }
