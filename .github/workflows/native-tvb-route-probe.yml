@@ -1,0 +1,44 @@
+name: Trace dashboard and Jade navigation inside WebView2
+on: push
+permissions:
+  contents: read
+jobs:
+  native-route-probe:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: f61d7dcf8237e5bd4b76576d9e3ce919eab693ca
+          path: released-source
+          persist-credentials: false
+      - name: Run a native trace with the released navigation logic
+        shell: pwsh
+        run: |
+          $source = 'released-source/release/task-desktop/webview2-preview/app'
+          $work = Join-Path $env:RUNNER_TEMP 'tvb-route-preview'
+          Copy-Item -LiteralPath $source -Destination $work -Recurse
+          Copy-Item -LiteralPath 'tvb-route-probe/TvbRouteProbe.cs' -Destination $work
+          $window = Join-Path $work 'PreviewWindow.cs'
+          $text = Get-Content -LiteralPath $window -Raw
+          $marker = '_smoke?.ConfigureFixtureControl(core);'
+          if (-not $text.Contains($marker)) { throw 'Released navigation hook not found' }
+          $text = $text.Replace('internal sealed class PreviewWindow : Form', 'internal sealed partial class PreviewWindow : Form')
+          $text = $text.Replace($marker, "$marker`r`n        TvbRouteProbe.Attach(this, core, IsWorkspace);")
+          Set-Content -LiteralPath $window -Value $text -Encoding utf8NoBOM
+          $output = Join-Path $work 'publish'
+          dotnet publish (Join-Path $work 'TaskWebView2Preview.csproj') -c Release -r win-x64 --self-contained true -o $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TASK_TVB_PROBE_REPORT = Join-Path $work 'routes.jsonl'
+          $process = Start-Process -FilePath (Join-Path $output 'TaskWebView2Preview.exe') -PassThru
+          try {
+            if (-not $process.WaitForExit(85000)) { Write-Warning 'The native route probe reached its time limit.' }
+          } finally {
+            if (-not $process.HasExited) { $process.Kill() }
+            if (Test-Path -LiteralPath $env:TASK_TVB_PROBE_REPORT) {
+              Get-Content -LiteralPath $env:TASK_TVB_PROBE_REPORT
+            } else { Write-Output 'TVB_NATIVE_RESULT {"stage":"probe-not-started"}' }
+          }
