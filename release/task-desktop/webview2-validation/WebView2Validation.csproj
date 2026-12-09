@@ -9,5 +9,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <None Update="fixture\index.html" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="inspect-tvb.js" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -94,9 +94,18 @@ static class Program
     {
         try
         {
-            await Navigate(core, url);
+            string? navigationError = null;
+            try
+            {
+                await Navigate(core, url);
+            }
+            catch (InvalidOperationException e) when (!isSample)
+            {
+                // A canceled navigation can still be replaced by the provider's next page.
+                navigationError = e.Message;
+            }
             if (new Uri(core.Source).Host != new Uri(url).Host)
-                return new { outcome = "unexpected-host" };
+                return new { outcome = "unexpected-host", navigationError };
 
             if (isSample)
             {
@@ -109,18 +118,21 @@ static class Program
                 if (!loaded) return new { outcome = "sample-player-unavailable" };
             }
 
-            var inspect = isSample ? InspectSample : InspectTvb;
+            var inspect = isSample ? InspectSample : File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "inspect-tvb.js"));
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(32));
-            JsonElement evidence = default;
+            JsonElement? lastEvidence = null;
             while (!deadline.IsCancellationRequested)
             {
                 await Task.Delay(900);
                 using var probe = JsonDocument.Parse(await core.ExecuteScriptAsync(inspect).WaitAsync(TimeSpan.FromSeconds(4)));
-                evidence = probe.RootElement.Clone();
-                if (evidence.GetProperty("playback").GetBoolean()) return new { outcome = "playback", evidence };
-                if (evidence.GetProperty("error").ValueKind == JsonValueKind.String) return new { outcome = "player-error", evidence };
+                if (probe.RootElement.ValueKind != JsonValueKind.Object) continue;
+                var evidence = probe.RootElement.Clone();
+                lastEvidence = evidence;
+                if (evidence.GetProperty("playback").GetBoolean()) return new { outcome = "playback", evidence, navigationError };
+                if (evidence.GetProperty("error").ValueKind == JsonValueKind.String) return new { outcome = "player-error", evidence, navigationError };
+                if (!isSample && evidence.GetProperty("regionMessage").GetBoolean()) return new { outcome = "region-message", evidence, navigationError };
             }
-            return new { outcome = "playback-timeout", evidence };
+            return new { outcome = "playback-timeout", evidence = lastEvidence, navigationError };
         }
         catch (Exception e)
         {
@@ -156,22 +168,6 @@ static class Program
           }
           return {status, frames, licenseRequested: />>\s+LICENSE_REQUEST\b/.test(log),
             playback: Boolean(video?.currentTime >= 2 && frames > 0), error};
-        })();
-        """;
-
-    private const string InspectTvb = """
-        (() => {
-          const videos = Array.from(document.querySelectorAll('video'));
-          const visible = videos.filter(video => video.getBoundingClientRect().width >= 200);
-          const status = document.body?.innerText ?? '';
-          const error = status.match(/\b(?:DRM_NOT_SUPPORTED|GEO_BLOCKED|GEO_RESTRICTED|OUT_OF_SERVICE_AREA|LOCATION_RESTRICTED)\b/)?.[0] ?? null;
-          const jadePage = location.pathname.startsWith('/tc/live/81/');
-          const playback = jadePage && visible.some(video => video.mediaKeys &&
-            video.getVideoPlaybackQuality?.().totalVideoFrames > 150 && !video.paused);
-          return {playback, error, playerVisible: visible.length > 0,
-            regionMessage: /只限(?:於)?香港地區|只可在香港(?:境內)?收看|所在地區(?:暫)?不(?:支援|提供)|only available in Hong Kong|not available in the region you are currently located/i.test(status),
-            jadePage,
-            mediaError: visible.find(video => video.error)?.error.code ?? null};
         })();
         """;
 }

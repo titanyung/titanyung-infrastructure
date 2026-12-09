@@ -38,3 +38,15 @@ jobs:
           if ($process.ExitCode -ne 0 -or -not $report.browser.secureContext -or -not $report.browser.emeApi -or $report.browser.keySystems.Count -ne 8 -or -not $report.sample.outcome -or -not $report.tvb.outcome) {
             throw 'WebView2 embedding or EME diagnostic did not complete'
           }
+      - name: Compare the Jade channel in installed Google Chrome
+        working-directory: release/task-desktop/webview2-validation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TASK_CHROME = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          $signature = Get-AuthenticodeSignature -FilePath $env:TASK_CHROME
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Google LLC') { throw 'Expected a valid Google Chrome executable' }
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright-core@1.65.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node chrome-comparison.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
