@@ -1,0 +1,33 @@
+name: Task Desktop Google Chrome window validation
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths:
+      - '.github/workflows/task-desktop-google-chrome-validation.yml'
+      - 'release/task-desktop/windows-chrome-app-validation.cjs'
+permissions:
+  contents: read
+jobs:
+  app-window:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Check out the test
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test actual Google Chrome with two local origins
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $electronFreeChrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          $version = (Get-Item -LiteralPath $electronFreeChrome).VersionInfo
+          if ($version.ProductName -ne 'Google Chrome') { throw 'Google Chrome executable required' }
+          $signature = Get-AuthenticodeSignature -FilePath $electronFreeChrome
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Google LLC') {
+            throw 'Valid Google Chrome publisher certificate required'
+          }
+          Write-Output ('Google Chrome ' + $version.ProductVersion + ', publisher signature verified')
+          $env:TASK_CHROME = $electronFreeChrome
+          node --experimental-websocket release/task-desktop/windows-chrome-app-validation.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
