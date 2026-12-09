@@ -1,0 +1,45 @@
+name: Verify temporary legacy uninstaller and native confirmation
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths:
+      - '.github/workflows/task-desktop-legacy-clean-uninstall.yml'
+      - 'release/task-desktop/legacy-clean-uninstall-validation/**'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Verify the exact helper and the native Windows uninstall confirmation
+        shell: pwsh
+        run: |
+          $helper = 'release/task-desktop/legacy-clean-uninstall-validation/Titanyung-Task-Uninstall-Old.exe'
+          if ((Get-FileHash -LiteralPath $helper).Hash.ToLowerInvariant() -ne 'dca7fecaa6b4d9a69ca5e8488663343febbaa75e8b4ac437bf8257d13c8625cc') { throw 'Unexpected recovery helper' }
+          ./release/task-desktop/legacy-clean-uninstall-validation/verify.ps1
+      - name: Stage the verified helper as a draft download
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $helper = (Resolve-Path -LiteralPath 'release/task-desktop/legacy-clean-uninstall-validation/Titanyung-Task-Uninstall-Old.exe').Path
+          $hash = (Get-FileHash -LiteralPath $helper).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $helper)" | Set-Content -LiteralPath "$helper.sha256" -Encoding ascii
+          Write-Output "VERIFIED_TEMP_UNINSTALLER_HELPER $hash $((Get-Item -LiteralPath $helper).Length)"
+          $notes = Join-Path $env:RUNNER_TEMP 'legacy-uninstall-notes.md'
+          @(
+            '任务管理系统旧版卸载。核对原安装目录及文件指纹后，在临时目录验证原版卸载器并打开确认。'
+            ''
+            '卸载确认前，已安装的卸载器和此前保存在 ProgramData 的备份保持原样。'
+            ''
+            "验证记录：https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          ) | Set-Content -LiteralPath $notes -Encoding utf8
+          $tag = "titanyung-task-legacy-clean-uninstall-$($env:GITHUB_SHA.Substring(0, 7))"
+          gh release create $tag $helper "$helper.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title '任务管理系统旧版卸载助手' --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
