@@ -51,6 +51,17 @@ function contextOf(text, expression) {
     return [...new Set(tokens ?? [])].slice(0, 24);
 }
 
+function trackerGuard(source) {
+    const guard = /BLOCKS_TRACKERS(?:-googletag)?/i.exec(source);
+    if (!guard) return {};
+    const nearby = source.slice(Math.max(0, guard.index - 400), guard.index + 250);
+    return {
+        checksGoogleTagType: /typeof\s*(?:\(\s*)?(?:window\.|globalThis\.|self\.)?googletag\b/i.test(nearby),
+        mentionsUndefined: /["'](?:undefined|u)["']|\bvoid 0\b/.test(nearby),
+        checksApiReady: /googletag\??\.apiReady/.test(nearby)
+    };
+}
+
 async function main() {
     const result = { routes: [], assets: [], adRequests: [], consoleCategories: [],
         scannedScripts: 0, scriptScanFailures: 0 };
@@ -67,7 +78,8 @@ async function main() {
         const uri = parse(data.request.url);
         if (!uri || !ads.has(uri.hostname) || observed.size >= 35) return;
         observed.set(data.requestId, { host: uri.hostname, pathClass: scriptKind(uri),
-            resource: data.type ?? 'unknown', initiator: data.initiator.type });
+            resource: data.type ?? 'unknown', initiator: data.initiator.type,
+            documentRoute: route(data.documentURL), topRoute: route(page.url()) });
     });
     cdp.on('Network.responseReceived', data => {
         const item = observed.get(data.requestId);
@@ -101,7 +113,7 @@ async function main() {
             if (body.length > 8_000_000) return;
             const source = body.toString('utf8');
             const hits = keywords.filter(([, exp]) => exp.test(source)).map(([name, exp]) => ({
-                name, context: contextOf(source, exp)
+                name, context: contextOf(source, exp), ...(name === 'trackerGuard' ? trackerGuard(source) : {})
             }));
             if (hits.length > 0 && result.assets.length < 24)
                 result.assets.push({ host: url.hostname, hits });
