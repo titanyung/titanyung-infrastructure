@@ -1,0 +1,25 @@
+name: Trace the public myTV SUPER player script
+on: push
+permissions:
+  contents: read
+jobs:
+  public-player:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Observe public requests and execution categories in Chrome
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'tvb-public-page-trace'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          Copy-Item -LiteralPath 'public-player-trace.cjs' -Destination $work
+          Push-Location $work
+          try {
+            npm install --no-package-lock --no-save --no-audit --no-fund playwright-core@1.58.2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            node public-player-trace.cjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
