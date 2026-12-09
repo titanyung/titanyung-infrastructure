@@ -1,0 +1,25 @@
+name: Trace the official myTV SUPER GPT loader and guard
+on: push
+permissions:
+  contents: read
+jobs:
+  public-loader:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Compare the public Jade bootstrap on the official origins
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'mytv-loader'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          Copy-Item -LiteralPath 'loader-probe.cjs' -Destination $work
+          Push-Location $work
+          try {
+            npm install --no-package-lock --no-save --no-audit --no-fund playwright-core@1.58.2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            node loader-probe.cjs --compare-apex
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
