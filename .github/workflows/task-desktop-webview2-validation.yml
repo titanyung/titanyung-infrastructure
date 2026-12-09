@@ -19,7 +19,7 @@ jobs:
       - name: Build a native WebView2 window
         working-directory: release/task-desktop/webview2-validation
         run: dotnet build --configuration Release --runtime win-x64 --self-contained false
-      - name: Probe DRM from a secure page inside WebView2
+      - name: Probe DRM and playback inside WebView2
         working-directory: release/task-desktop/webview2-validation
         shell: pwsh
         run: |
@@ -27,7 +27,7 @@ jobs:
           $env:TASK_WEBVIEW2_REPORT = Join-Path $env:RUNNER_TEMP 'task-webview2.json'
           $app = Join-Path $PWD 'bin/Release/net8.0-windows/win-x64/WebView2Validation.exe'
           $process = Start-Process -FilePath $app -PassThru
-          if (-not $process.WaitForExit(70000)) {
+          if (-not $process.WaitForExit(185000)) {
             Stop-Process -Id $process.Id -Force
             throw 'WebView2 host did not finish'
           }
@@ -35,6 +35,6 @@ jobs:
           $compact = $report | ConvertTo-Json -Depth 8 -Compress
           Write-Output "WEBVIEW2_RESULT $compact"
           @('### Native Windows WebView2 DRM probe', '', '```json', ($report | ConvertTo-Json -Depth 8), '```') | Add-Content $env:GITHUB_STEP_SUMMARY
-          if ($process.ExitCode -ne 0 -or -not $report.browser.secureContext -or -not $report.browser.emeApi -or $report.browser.keySystems.Count -ne 8) {
+          if ($process.ExitCode -ne 0 -or -not $report.browser.secureContext -or -not $report.browser.emeApi -or $report.browser.keySystems.Count -ne 8 -or -not $report.sample.outcome -or -not $report.tvb.outcome) {
             throw 'WebView2 embedding or EME diagnostic did not complete'
           }
