@@ -1,0 +1,23 @@
+name: Test signed Edge Beta as a WebView2 lab runtime
+on:
+  push:
+    branches: [codex/lab-webview2-beta-159-20261209-echeck]
+permissions:
+  contents: read
+jobs:
+  runtime-comparison:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Build Windows diagnostic for this lab only
+        shell: pwsh
+        run: |
+          $payload = Join-Path $env:RUNNER_TEMP 'tvb-edge-beta-app'
+          dotnet publish beta-runtime-lab/TaskTvbClientDiagnostics.csproj -c Release -r win-x64 --self-contained true -o $payload
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compare Evergreen and signed Microsoft Edge Beta
+        shell: pwsh
+        run: ./beta-runtime-lab/run.ps1
