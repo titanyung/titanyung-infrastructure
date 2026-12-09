@@ -133,7 +133,10 @@ $fixtures = [ordered]@{
     'r2' = '8b310b52d53664c538c36c9e91627a0e789c46932d147c6dc8df6c1f0a401816'
     'r3' = '6f2d9bac41867303eaed8fb90568dc91c48ed20e7da13d6ae698aade53227ad3'
 }
-$repairedR3 = '420f18db930c2db317f941d84830d8578de63436ea97d12800483507a0de43d3'
+$repaired = @{
+    '3.1.1' = '5b4a895ccfa26b9f68573575079b6bc82c08e25787d398224b7c43121dbd68b4'
+    'r3' = '420f18db930c2db317f941d84830d8578de63436ea97d12800483507a0de43d3'
+}
 $legacyId = 'af057fa8-e7cf-5e47-9de3-a5c930593724'
 $legacyInstallKey = "HKLM:\Software\$legacyId"
 $legacyInstallKey32 = "HKLM:\Software\WOW6432Node\$legacyId"
@@ -223,6 +226,7 @@ $scenarios = @(
         InternalLocation = $machineRoot
         AppsKeys = @($legacyUninstallKey, $legacyUninstallKey32)
         StageRevisions = @($fixtures.Keys)
+        InteractiveRevision = 'r3'
     },
     @{
         Name = 'apps-32-without-internal'
@@ -231,7 +235,8 @@ $scenarios = @(
         InternalKey = $legacyInstallKey
         InternalLocation = $null
         AppsKeys = @($legacyUninstallKey32)
-        StageRevisions = @('r3')
+        StageRevisions = @('3.1.1')
+        InteractiveRevision = '3.1.1'
     },
     @{
         Name = 'apps-32-with-stale-internal'
@@ -240,7 +245,8 @@ $scenarios = @(
         InternalKey = $legacyInstallKey
         InternalLocation = $absentRoot
         AppsKeys = @($legacyUninstallKey32)
-        StageRevisions = @('r3')
+        StageRevisions = @('3.1.1')
+        InteractiveRevision = '3.1.1'
         RequireFinalDirectoryOverride = $true
     },
     @{
@@ -251,6 +257,7 @@ $scenarios = @(
         InternalLocation = $userRoot
         AppsKeys = @($legacyUserUninstallKey)
         StageRevisions = @('r3')
+        InteractiveRevision = 'r3'
     },
     @{
         Name = 'apps-32-conflicting-live-internal-refused'
@@ -315,7 +322,7 @@ function Get-VerifiedChild {
             [IO.Path]::GetFileName($child.ExecutablePath) -ne 'task-legacy-uninstall.exe') {
             throw 'Unexpected path for the staged NSIS uninstaller.'
         }
-        Assert-Sha256 $child.ExecutablePath $repairedR3
+        Assert-Sha256 $child.ExecutablePath $expectedStagedDigest
         $modePattern = '(?i)(?:^|\s)' + [regex]::Escape($scenario.Mode) + '(?:\s|$)'
         if ($child.CommandLine -notmatch $modePattern -or
             $child.CommandLine -notmatch [regex]::Escape("_?=$legacyRoot") -or
@@ -336,16 +343,17 @@ function Normalize-ButtonName {
 }
 
 function Get-DialogButton {
-    param([int]$ProcessId, [string]$NamePattern)
+    param([int]$ProcessId, [string]$NamePattern, [switch]$NativeOkOnly)
     # Prefer the native NSIS IDOK button when its actual caption matches.
     $native = [LegacyTestWindows]::List($ProcessId) | Where-Object {
         -not $_.TopLevel -and $_.Class -eq 'Button' -and $_.Visible -and $_.Enabled -and
-            (Normalize-ButtonName $_.Text) -match $NamePattern
+            (Normalize-ButtonName $_.Text) -match $NamePattern -and (-not $NativeOkOnly -or $_.Id -eq 1)
     } | Sort-Object @{ Expression = { if ($_.Id -eq 1) { 0 } else { 1 } } } | Select-Object -First 1
     if ($null -ne $native) {
         return [pscustomobject]@{ Handle = $native.Handle; Text = $native.Text; ProcessId = $ProcessId; Automation = $null }
     }
 
+    if ($NativeOkOnly) { return }
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $pidProperty = [System.Windows.Automation.AutomationElement]::ProcessIdProperty
     $controlProperty = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
@@ -388,13 +396,13 @@ function Write-InteractiveDiagnostics {
     $children = @($matches | ForEach-Object {
         $matchesDigest = $false
         if ($_.ExecutablePath) {
-            try { $matchesDigest = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.ExecutablePath).Hash -eq $repairedR3 } catch { }
+            try { $matchesDigest = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.ExecutablePath).Hash -eq $expectedStagedDigest } catch { }
         }
         [ordered]@{
             pid = $_.ProcessId
             parent = $_.ParentProcessId
             session = $_.SessionId
-            repairedR3 = $matchesDigest
+            matchesExpectedRepairedBinary = $matchesDigest
             allUsers = $_.CommandLine -match '(?i)(?:^|\s)/allusers(?:\s|$)'
             boundInstall = $_.CommandLine -match [regex]::Escape("_?=$legacyRoot")
             finalDirectoryOverride = [string]$_.CommandLine -clike "*_?=$legacyRoot /D=$legacyRoot"
@@ -405,6 +413,7 @@ function Write-InteractiveDiagnostics {
     $snapshot = [ordered]@{
         scenario = $scenario.Name
         expectedMode = $scenario.Mode
+        expectedNativeRevision = $scenario.InteractiveRevision
         helperPid = $HelperId
         helperWindows = [LegacyTestWindows]::List($HelperId)
         verifiedChildEverObserved = $ObservedChild -ne 0
@@ -417,6 +426,7 @@ function Write-InteractiveDiagnostics {
 $scenarioResults = @()
 foreach ($scenario in $scenarios) {
     $legacyRoot = $scenario.Root
+    $nativeAppsKey = if ($scenario.Mode -eq '/allusers') { $legacyUninstallKey } else { $legacyUserUninstallKey }
     $legacyExe = Join-Path $legacyRoot 'Titanyung Task.exe'
     $legacyUninstaller = Join-Path $legacyRoot 'Uninstall Titanyung Task.exe'
     $legacyUninstallValue = ('"{0}" {1}' -f $legacyUninstaller, $scenario.Mode)
@@ -473,7 +483,9 @@ foreach ($scenario in $scenarios) {
             continue
         }
 
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'legacy-uninstaller-r3.exe') -Destination $legacyUninstaller -Force
+        $nativeRevision = $scenario.InteractiveRevision
+        $expectedStagedDigest = $repaired[$nativeRevision]
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "legacy-uninstaller-$nativeRevision.exe") -Destination $legacyUninstaller -Force
         $originalHandle = [IO.File]::Open($legacyUninstaller, 'Open', 'Read', 'Read')
         $process = Start-Process -FilePath $helper -PassThru
         $confirm = $null
@@ -485,10 +497,10 @@ foreach ($scenario in $scenarios) {
                 $confirm = Get-DialogButton $verifiedChildId '^(?i:Uninstall|\u5378\s*\u8f7d)$'
                 if ($null -eq $confirm) {
                     $welcome = [LegacyTestWindows]::List($verifiedChildId) | Where-Object {
-                        $_.Visible -and $_.Text -match 'Welcome to Titanyung Task Uninstall|\u6b22\u8fce.*Titanyung Task'
+                        $_.Visible -and $_.Text -match 'Welcome to (?:the )?Titanyung Task Uninstall|\u6b22\u8fce.*Titanyung Task'
                     } | Select-Object -First 1
                     if ($null -ne $welcome) {
-                        # In r3, Next on this identified welcome page begins uninstalling.
+                        # In the known assisted UI, Next on this identified welcome page consents to removal.
                         $confirm = Get-DialogButton $verifiedChildId '^(?i:Next|\u4e0b\u4e00\u6b65)\s*>?$'
                     }
                 }
@@ -498,39 +510,46 @@ foreach ($scenario in $scenarios) {
             Start-Sleep -Milliseconds 150
         } while ([DateTime]::UtcNow -lt $until)
         Write-InteractiveDiagnostics $process.Id $verifiedChildId
-        if ($null -eq $confirm) { throw 'The staged r3 uninstaller never displayed its confirmation.' }
+        if ($null -eq $confirm) { throw "The staged $nativeRevision uninstaller never displayed its confirmation." }
 
-        Assert-LegacyNotRemoved $fixtures['r3']
+        Assert-LegacyNotRemoved $fixtures[$nativeRevision]
         $originalHandle.Dispose()
         $originalHandle = $null
         Invoke-MatchedButton $confirm
 
         $until = [DateTime]::UtcNow.AddSeconds(35)
-        while (Test-Path -LiteralPath $legacyRoot) {
+        while ((Test-Path -LiteralPath $legacyRoot) -or (Test-Path -LiteralPath $scenario.InternalKey) -or
+               (Test-Path -LiteralPath $nativeAppsKey)) {
             if ([DateTime]::UtcNow -ge $until) {
-                throw "Legacy installation remained after confirmation for $($scenario.Name)."
+                Write-InteractiveDiagnostics $process.Id $verifiedChildId
+                throw "Legacy installation or native-view keys remained after confirmation for $($scenario.Name)."
             }
             Start-Sleep -Milliseconds 150
         }
         Assert-OtherInstallationsUnchanged
 
         # NSIS can present its completion page after removing the app files.
-        $finishInvoked = $false
-        $finishUntil = [DateTime]::UtcNow.AddSeconds(12)
+        $finishInvocations = 0
+        $lastFinish = [DateTime]::MinValue
+        $finishUntil = [DateTime]::UtcNow.AddSeconds(20)
         while (-not $process.HasExited -and [DateTime]::UtcNow -lt $finishUntil) {
-            if (-not $finishInvoked) {
+            if ($finishInvocations -lt 3 -and ([DateTime]::UtcNow - $lastFinish).TotalMilliseconds -ge 900) {
                 $finishChild = Get-VerifiedChild $process.Id
                 if ($null -ne $finishChild -and $finishChild.ProcessId -eq $verifiedChildId) {
-                    $finish = Get-DialogButton $verifiedChildId '^(?i:Finish|Close|\u5b8c\u6210|\u5173\u95ed)$'
+                    $finish = Get-DialogButton $verifiedChildId '^(?i:Finish|Close|\u5b8c\u6210|\u5173\u95ed)$' -NativeOkOnly
                     if ($null -ne $finish) {
-                        $finishInvoked = $true
+                        $finishInvocations++
+                        $lastFinish = [DateTime]::UtcNow
                         Invoke-MatchedButton $finish
                     }
                 }
             }
             Start-Sleep -Milliseconds 150
         }
-        if (-not $process.HasExited) { throw 'The helper did not close after the normal uninstall completed.' }
+        if (-not $process.HasExited) {
+            Write-InteractiveDiagnostics $process.Id $verifiedChildId
+            throw 'The helper did not close after the normal uninstall completed.'
+        }
         if ($process.ExitCode -ne 0) { throw "Interactive uninstall returned $($process.ExitCode)." }
         if (@($legacyRegistry | Where-Object { Test-Path -LiteralPath $_ }).Count -gt 0) {
             throw "Matching legacy registration remained after helper completion for $($scenario.Name)."
@@ -541,7 +560,8 @@ foreach ($scenario in $scenarios) {
             scenario = $scenario.Name
             mode = $scenario.Mode
             stagingOnlyVerified = $silentVerified
-            stagedR3DigestChecked = $true
+            nativeRevision = $nativeRevision
+            stagedDigestChecked = $true
             nativeConfirmationWithoutMutation = $true
             finalDirectoryOverrideVerified = [bool]$scenario.RequireFinalDirectoryOverride
             legacyInstallAndRegistryRemovedAfterClick = $true
