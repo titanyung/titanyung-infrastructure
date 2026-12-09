@@ -63,7 +63,7 @@ internal static class Program
         private async Task RunAsync()
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(45));
+            deadline.CancelAfter(TimeSpan.FromSeconds(55));
             var cancellation = deadline.Token;
             string report;
             try
@@ -150,7 +150,7 @@ internal static class Program
                         result.Navigation.Add(new NavigationResult(route, args.IsRedirected));
                 };
                 core.Navigate(Jade);
-                result.Provider = await InspectAsync(core, IsProvider, ProviderScript, 12500, cancellation);
+                result.Provider = await InspectAsync(core, IsProvider, ProviderScript, 20000, cancellation);
                 result.ProviderGpt = trace.Snapshot();
 
                 trace.SwitchToFixture();
@@ -267,10 +267,13 @@ internal static class Program
           if (location.protocol !== 'https:' || !['www.mytvsuper.com', 'mytvsuper.com'].includes(location.hostname)) return null;
           const text = document.body?.innerText ?? '';
           const videos = [...document.querySelectorAll('video')];
-          const playing = videos.some(video => !video.paused && video.currentTime > 2 && video.readyState >= 2);
+          const onJade = /^\/(?:tc|sc|en)\/live\/81(?:\/|$)/i.test(location.pathname);
+          const playing = onJade && videos.some(video => !video.paused && video.currentTime > 2 &&
+            video.readyState >= 2 && video.videoWidth > 0);
           const trackerMessage = /BLOCKS_TRACKERS-googletag/i.test(text);
           return {
-            terminal: playing || trackerMessage,
+            terminal: trackerMessage,
+            onJade,
             ready: document.readyState === 'complete',
             videoElements: videos.length,
             playing,
