@@ -11,7 +11,7 @@ internal static class Program
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
     internal const string FixtureHost = "publisher-test.invalid";
     internal const string Fixture = "https://publisher-test.invalid/index.html";
-    internal const string Gpt = "https://securepubads.g.doubleclick.net/tag/js/gpt.js";
+    internal const string Gpt = "https://pagead2.googlesyndication.com/tag/js/gpt.js";
     private const string Jade = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
 
     [STAThread]
@@ -33,7 +33,7 @@ internal static class Program
         private readonly string _temporary = Path.Combine(Path.GetTempPath(), "task-tvb-diagnostics-" + Guid.NewGuid().ToString("N"));
         private readonly CancellationTokenSource _closing = new();
         private readonly Label _status = new() { Dock = DockStyle.Top, Height = 48, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(16, 0, 16, 0) };
-        private readonly TableLayoutPanel _browserArea = new() { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill };
+        private readonly Panel _browserArea = new() { Dock = DockStyle.Fill, Enabled = false };
         private readonly TextBox _report = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Dock = DockStyle.Fill };
         private readonly Button _copy = new() { Text = "复制报告", AutoSize = true, Dock = DockStyle.Bottom };
 
@@ -44,9 +44,7 @@ internal static class Program
             ClientSize = new Size(960, 620);
             MinimumSize = new Size(650, 360);
             StartPosition = FormStartPosition.CenterScreen;
-            _status.Text = "正在比较 Basic 和 None，请稍候…";
-            _browserArea.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            _browserArea.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            _status.Text = "正在检查翡翠台和 Limited Ads 脚本，请稍候…";
             _copy.Click += (_, _) =>
             {
                 try { Clipboard.SetText(_report.Text); _status.Text = "报告已复制。"; }
@@ -84,21 +82,19 @@ internal static class Program
                     Path.GetFullPath(userData), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The runtime did not select the isolated diagnostic data folder.");
                 var native = CheckNativeGptAsync(cancellation);
-                var basic = CheckProfileAsync(environment, CoreWebView2TrackingPreventionLevel.Basic, 0, fixturePath, cancellation);
-                var none = CheckProfileAsync(environment, CoreWebView2TrackingPreventionLevel.None, 1, fixturePath, cancellation);
-                var cases = await Task.WhenAll(basic, none);
+                var basic = await CheckProfileAsync(environment, fixturePath, cancellation);
                 report = JsonSerializer.Serialize(new
                 {
-                    reportVersion = 1,
+                    reportVersion = 2,
                     runtimeVersion = environment.BrowserVersionString.Split(' ')[0],
                     nativeGpt = await native,
-                    cases
+                    cases = new[] { basic }
                 }, Json);
             }
             catch (Exception error)
             {
                 ExitCode = 1;
-                report = JsonSerializer.Serialize(new { reportVersion = 1, error = SafeError(error) }, Json);
+                report = JsonSerializer.Serialize(new { reportVersion = 2, error = SafeError(error) }, Json);
             }
 
             if (IsDisposed || _closing.IsCancellationRequested)
@@ -118,29 +114,14 @@ internal static class Program
             _report.SendToBack();
         }
 
-        private async Task<ProfileResult> CheckProfileAsync(CoreWebView2Environment environment, CoreWebView2TrackingPreventionLevel level,
-            int column, string fixturePath, CancellationToken cancellation)
+        private async Task<ProfileResult> CheckProfileAsync(CoreWebView2Environment environment, string fixturePath, CancellationToken cancellation)
         {
-            var result = new ProfileResult { Level = level.ToString() };
-            using var view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.White };
-            _browserArea.Controls.Add(view, column, 0);
+            var result = new ProfileResult();
             try
             {
-                var options = environment.CreateCoreWebView2ControllerOptions();
-                options.ProfileName = "TVB-Diagnostic-" + level;
-                await view.EnsureCoreWebView2Async(environment, options).WaitAsync(cancellation);
-                var core = view.CoreWebView2;
-                core.Profile.PreferredTrackingPreventionLevel = level;
+                using var view = CreateBrowser();
+                var core = await InitializeBrowserAsync(view, environment, "TVB-Diagnostic-Basic", cancellation);
                 result.EffectiveLevel = core.Profile.PreferredTrackingPreventionLevel.ToString();
-                core.IsMuted = true;
-                core.Settings.IsWebMessageEnabled = false;
-                core.Settings.AreHostObjectsAllowed = false;
-                core.NewWindowRequested += (_, args) => args.Handled = true;
-                core.BasicAuthenticationRequested += (_, args) => args.Cancel = true;
-                core.PermissionRequested += (_, args) => args.Handled = true;
-                core.DownloadStarting += (_, args) => args.Cancel = true;
-                core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
-                core.SetVirtualHostNameToFolderMapping(FixtureHost, fixturePath, CoreWebView2HostResourceAccessKind.Deny);
                 var trace = new GoogleTrace();
                 result.InstrumentationReady = await trace.StartAsync(core, cancellation);
 
@@ -149,17 +130,64 @@ internal static class Program
                     if (RouteClass(args.Uri) is { } route && result.Navigation.Count < 20)
                         result.Navigation.Add(new NavigationResult(route, args.IsRedirected));
                 };
+                var start = Environment.TickCount64;
+                trace.BeginNavigation();
                 core.Navigate(Jade);
-                result.Provider = await InspectAsync(core, IsProvider, ProviderScript, 20000, cancellation);
+                var provider = await InspectAsync(core, IsProvider, ProviderScript, start, 22000, false, cancellation);
+                result.Provider = provider.Evidence;
+                result.ProviderObservedMs = provider.ObservedMs;
+                result.ProviderTrackerMessageSeen = provider.FirstTrackerMessageMs.HasValue;
+                result.ProviderFirstTrackerMessageMs = provider.FirstTrackerMessageMs;
+                result.ProviderMp020005Seen = provider.Mp020005Seen;
+                result.ProviderGptApiReadySeen = provider.FirstGptApiReadyMs.HasValue;
+                result.ProviderFirstGptApiReadyMs = provider.FirstGptApiReadyMs;
                 result.ProviderGpt = trace.Snapshot();
-
-                trace.SwitchToFixture();
-                core.Navigate(Fixture);
-                result.SyntheticGpt = await InspectAsync(core, address => address == Fixture, FixtureScript, 9000, cancellation);
-                result.SyntheticNetwork = trace.Snapshot();
             }
             catch (Exception error) { result.Error = SafeError(error); }
+
+            try
+            {
+                using var view = CreateBrowser();
+                var core = await InitializeBrowserAsync(view, environment, "TVB-Diagnostic-Limited-Control", cancellation);
+                result.SyntheticEffectiveLevel = core.Profile.PreferredTrackingPreventionLevel.ToString();
+                core.SetVirtualHostNameToFolderMapping(FixtureHost, fixturePath, CoreWebView2HostResourceAccessKind.Deny);
+                var trace = new GoogleTrace();
+                result.SyntheticInstrumentationReady = await trace.StartAsync(core, cancellation);
+                var start = Environment.TickCount64;
+                trace.BeginNavigation();
+                core.Navigate(Fixture);
+                var fixture = await InspectAsync(core, address => address == Fixture, FixtureScript, start, 9000, true, cancellation);
+                result.SyntheticGpt = fixture.Evidence;
+                result.SyntheticNetwork = trace.Snapshot();
+            }
+            catch (Exception error) { result.SyntheticError = SafeError(error); }
             return result;
+        }
+
+        private WebView2 CreateBrowser()
+        {
+            var view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.White };
+            _browserArea.Controls.Add(view);
+            return view;
+        }
+
+        private static async Task<CoreWebView2> InitializeBrowserAsync(WebView2 view, CoreWebView2Environment environment,
+            string profile, CancellationToken cancellation)
+        {
+            var options = environment.CreateCoreWebView2ControllerOptions();
+            options.ProfileName = profile;
+            await view.EnsureCoreWebView2Async(environment, options).WaitAsync(cancellation);
+            var core = view.CoreWebView2;
+            core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Basic;
+            core.IsMuted = true;
+            core.Settings.IsWebMessageEnabled = false;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.NewWindowRequested += (_, args) => args.Handled = true;
+            core.BasicAuthenticationRequested += (_, args) => args.Cancel = true;
+            core.PermissionRequested += (_, args) => args.Handled = true;
+            core.DownloadStarting += (_, args) => args.Cancel = true;
+            core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
+            return core;
         }
 
         protected override void Dispose(bool disposing)
@@ -177,11 +205,14 @@ internal static class Program
         }
     }
 
-    private static async Task<JsonElement?> InspectAsync(CoreWebView2 core, Func<string, bool> expectedOrigin, string script,
-        int durationMs, CancellationToken cancellation)
+    private static async Task<PageObservation> InspectAsync(CoreWebView2 core, Func<string, bool> expectedOrigin, string script,
+        long started, int durationMs, bool stopOnTerminal, CancellationToken cancellation)
     {
-        var finish = Environment.TickCount64 + durationMs;
+        var finish = started + durationMs;
         JsonElement? evidence = null;
+        long? firstTrackerMessageMs = null;
+        long? firstGptApiReadyMs = null;
+        var mp020005Seen = false;
         do
         {
             cancellation.ThrowIfCancellationRequested();
@@ -194,16 +225,28 @@ internal static class Program
                     if (parsed.RootElement.ValueKind == JsonValueKind.Object)
                     {
                         evidence = parsed.RootElement.Clone();
-                        if (evidence.Value.TryGetProperty("terminal", out var terminal) && terminal.GetBoolean())
-                            return evidence;
+                        var elapsed = Environment.TickCount64 - started;
+                        if (IsTrue(evidence.Value, "trackerMessage"))
+                            firstTrackerMessageMs ??= elapsed;
+                        if (IsTrue(evidence.Value, "gptApiReady"))
+                            firstGptApiReadyMs ??= elapsed;
+                        mp020005Seen |= IsTrue(evidence.Value, "mp020005");
+                        if (stopOnTerminal && IsTrue(evidence.Value, "terminal"))
+                        {
+                            await Task.Delay(350, cancellation);
+                            break;
+                        }
                     }
                 }
                 catch (Exception error) when (error is not OperationCanceledException) { }
             }
             await Task.Delay(350, cancellation);
         } while (Environment.TickCount64 < finish);
-        return evidence;
+        return new PageObservation(evidence, Environment.TickCount64 - started, firstTrackerMessageMs, firstGptApiReadyMs, mp020005Seen);
     }
+
+    private static bool IsTrue(JsonElement value, string key) =>
+        value.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.True;
 
     private static async Task<NativeResult> CheckNativeGptAsync(CancellationToken cancellation)
     {
@@ -248,18 +291,29 @@ internal static class Program
 
     private sealed record NativeResult(int? HttpStatus, string? Error);
     private sealed record NavigationResult(string Route, bool Redirected);
+    private sealed record PageObservation(JsonElement? Evidence, long ObservedMs, long? FirstTrackerMessageMs,
+        long? FirstGptApiReadyMs, bool Mp020005Seen);
 
     private sealed class ProfileResult
     {
-        public required string Level { get; init; }
+        public string Level { get; } = "Basic";
         public string? EffectiveLevel { get; set; }
         public bool InstrumentationReady { get; set; }
         public List<NavigationResult> Navigation { get; } = [];
         public JsonElement? Provider { get; set; }
+        public long ProviderObservedMs { get; set; }
+        public bool ProviderTrackerMessageSeen { get; set; }
+        public long? ProviderFirstTrackerMessageMs { get; set; }
+        public bool ProviderMp020005Seen { get; set; }
+        public bool ProviderGptApiReadySeen { get; set; }
+        public long? ProviderFirstGptApiReadyMs { get; set; }
         public GoogleTraceSnapshot? ProviderGpt { get; set; }
+        public string? SyntheticEffectiveLevel { get; set; }
+        public bool SyntheticInstrumentationReady { get; set; }
         public JsonElement? SyntheticGpt { get; set; }
         public GoogleTraceSnapshot? SyntheticNetwork { get; set; }
         public string? Error { get; set; }
+        public string? SyntheticError { get; set; }
     }
 
     private const string ProviderScript = """
@@ -272,16 +326,16 @@ internal static class Program
             video.readyState >= 2 && video.videoWidth > 0);
           const trackerMessage = /BLOCKS_TRACKERS-googletag/i.test(text);
           return {
-            terminal: trackerMessage,
             onJade,
             ready: document.readyState === 'complete',
             videoElements: videos.length,
             playing,
             trackerMessage,
-            mp020005: /\bMP02-0005\b/i.test(text),
+            mp020005: /MP02-0005/i.test(text),
             drmUnsupported: /\bDRM_NOT_SUPPORTED\b/.test(text),
             geoMessage: /地區限制|地区限制|僅限香港|仅限香港|not available in (?:your|this) (?:location|region|country)/i.test(text),
             genericError: /未能播放|無法播放|无法播放|發生錯誤|发生错误|something went wrong|unable to play|page is not available at the moment/i.test(text),
+            metaCsp: Boolean(document.querySelector('meta[http-equiv="Content-Security-Policy" i]')),
             gptGlobal: typeof window.googletag === 'object',
             gptApiReady: window.googletag?.apiReady === true
           };
@@ -293,7 +347,7 @@ internal static class Program
         <body data-script="pending"><p>正在检查 Google Publisher Tag…</p>
         <script>
           const gpt = document.createElement('script');
-          gpt.src = 'https://securepubads.g.doubleclick.net/tag/js/gpt.js';
+          gpt.src = 'https://pagead2.googlesyndication.com/tag/js/gpt.js';
           gpt.onload = () => { document.body.dataset.script = 'load'; };
           gpt.onerror = () => { document.body.dataset.script = 'error'; };
           document.head.append(gpt);

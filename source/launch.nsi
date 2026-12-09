@@ -7,20 +7,20 @@ Unicode true
 !endif
 
 !ifndef OUTPUT_FILE
-  !define OUTPUT_FILE "Titanyung-Task-TVB-Check.exe"
+  !define OUTPUT_FILE "Titanyung-Task-TVB-Script-Check.exe"
 !endif
 
-Name "翡翠台播放诊断"
+Name "翡翠台脚本诊断"
 OutFile "${OUTPUT_FILE}"
 RequestExecutionLevel user
 CRCCheck force
 AutoCloseWindow true
 Page instfiles
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\SimpChinese.nlf"
-VIProductVersion "1.0.0.0"
-VIAddVersionKey /LANG=2052 "ProductName" "翡翠台播放诊断"
-VIAddVersionKey /LANG=2052 "FileDescription" "Titanyung Task TVB Playback Diagnostics"
-VIAddVersionKey /LANG=2052 "FileVersion" "1.0.0.0"
+VIProductVersion "2.0.0.0"
+VIAddVersionKey /LANG=2052 "ProductName" "翡翠台脚本诊断"
+VIAddVersionKey /LANG=2052 "FileDescription" "Titanyung Task TVB Script Diagnostics"
+VIAddVersionKey /LANG=2052 "FileVersion" "2.0.0.0"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Titanyung"
 
 !define APP_EXE "TaskWebView2Preview.exe"
@@ -65,7 +65,7 @@ Section
   File "/oname=${APP_ASSEMBLY}" "${DIAGNOSTIC_ASSEMBLY}"
   IfErrors stage_failed
 
-  DetailPrint "正在启动翡翠台播放诊断。"
+  DetailPrint "正在启动翡翠台脚本诊断。"
   ExecWait '"$probeDir\${APP_EXE}"' $probeExitCode
   IfErrors launch_failed
   SetOutPath "$TEMP"

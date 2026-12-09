@@ -1,4 +1,4 @@
-name: Verify the standalone TVB diagnostic on Windows
+name: Verify the TVB script diagnostic on Windows
 on: push
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
         shell: pwsh
         run: |
           $setupName = 'Titanyung-Task-WebView2-Preview-Setup-3.1.7-windows-x64.exe'
-          $diagnosticName = 'Titanyung-Task-TVB-Check.exe'
+          $diagnosticName = 'Titanyung-Task-TVB-Script-Check.exe'
           $setup = Join-Path $env:RUNNER_TEMP $setupName
           $download = Join-Path $env:RUNNER_TEMP $diagnosticName
           Invoke-WebRequest -Uri "https://media.githubusercontent.com/media/titanyung/titanyung-infrastructure/ab1ee0019d10d91f6abf8570d8c51f4bed210d26/$setupName" -OutFile $setup -TimeoutSec 100
@@ -51,13 +51,21 @@ jobs:
               throw "Diagnostic startup failed: $data"
             }
             $cases = @($report.cases)
-            if ($cases.Count -ne 2 -or -not ($cases | Where-Object { $_.level -eq 'Basic' -and $_.effectiveLevel -eq 'Basic' }) -or
-                -not ($cases | Where-Object { $_.level -eq 'None' -and $_.effectiveLevel -eq 'None' })) {
-              throw "Missing isolation settings in the diagnostic report: $data"
+            if ($report.reportVersion -ne 2 -or $cases.Count -ne 1) {
+              throw "Unexpected diagnostic report format: $data"
             }
-            if (@($cases | Where-Object { $_.error -or -not $_.instrumentationReady -or -not $_.syntheticGpt }).Count -ne 0) {
-              throw "Real WebView2 tag comparison failed to run: $data"
+            $case = $cases[0]
+            if ($case.error -or $case.level -ne 'Basic' -or $case.effectiveLevel -ne 'Basic' -or
+                -not $case.instrumentationReady -or $case.providerObservedMs -lt 21500 -or
+                $case.syntheticEffectiveLevel -ne 'Basic' -or -not $case.syntheticInstrumentationReady -or
+                -not $case.syntheticGpt.gptApiReady) {
+              throw "WebView2 script diagnostics failed to run: $data"
             }
+            $limitedTag = @($case.syntheticNetwork.resources | Where-Object {
+              $_.kind -eq 'gpt-limited' -and $_.resourceType -eq 'Script' -and $_.finished -gt 0 -and
+              $_.httpStatuses -contains 200 -and $_.mimeTypes -contains 'text/javascript'
+            })
+            if ($limitedTag.Count -eq 0) { throw "The exact Limited Ads script was not captured: $data" }
             foreach ($name in $appFiles) {
               if ((Get-FileHash -LiteralPath (Join-Path $appPath $name)).Hash -ne $before[$name]) {
                 throw "Original installation was modified: $name"
