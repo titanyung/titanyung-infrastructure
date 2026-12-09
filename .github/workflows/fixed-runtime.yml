@@ -1,0 +1,46 @@
+name: Verify the official fixed Microsoft WebView2 runtime in isolation
+on: push
+permissions:
+  contents: read
+jobs:
+  fixed-runtime:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: 7c62744821c1ed68a61f311e899911ef824cb9b3
+          path: diagnostic
+          persist-credentials: false
+      - name: Obtain and verify the official fixed runtime package
+        shell: pwsh
+        run: |
+          $cab = Join-Path $env:RUNNER_TEMP 'Microsoft.WebView2.FixedVersionRuntime.158.0.4370.61.x64.cab'
+          Invoke-WebRequest -Uri 'https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/fb04cb1e-4719-4b6d-adbd-c0733f160944/Microsoft.WebView2.FixedVersionRuntime.158.0.4370.61.x64.cab' -OutFile $cab -TimeoutSec 150
+          $digest = (Get-FileHash -LiteralPath $cab).Hash.ToLowerInvariant()
+          if ($digest -ne '46f5d06fa2d0709513f0e92df5ece1d95acd22b2748bb17385bd35e8b0514567') { throw 'Fixed runtime archive hash mismatch' }
+          $expanded = Join-Path $env:RUNNER_TEMP 'fixed-runtime'
+          New-Item -ItemType Directory -Path $expanded | Out-Null
+          & expand.exe $cab '-F:*' $expanded | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Microsoft runtime expansion exit $LASTEXITCODE" }
+          $runtime = @(Get-ChildItem -LiteralPath $expanded -Recurse -File -Filter 'msedgewebview2.exe')
+          if ($runtime.Count -ne 1 -or $runtime[0].VersionInfo.FileVersion -notmatch '^158\.0\.4370\.61(?:\s|$)') { throw 'Unexpected runtime files or version' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $runtime[0].FullName
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation(?:,|$)') {
+            throw 'Microsoft fixed runtime executable signature did not validate'
+          }
+          Write-Output "OFFICIAL_FIXED_RUNTIME verified=158.0.4370.61 sha256=$digest size=$((Get-Item -LiteralPath $cab).Length)"
+          "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=$($runtime[0].DirectoryName)" | Add-Content $env:GITHUB_ENV
+      - name: Verify the exact fixed engine launches without touching system runtime
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'tvb-fixed-probe'
+          dotnet publish diagnostic/source/TaskTvbClientDiagnostics.csproj -c Release -r win-x64 --self-contained true -o $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TASK_TVB_CLIENT_REPORT = Join-Path $env:RUNNER_TEMP 'fixed.json'
+          $app = Start-Process -FilePath (Join-Path $output 'TaskWebView2Preview.exe') -PassThru
+          if (-not $app.WaitForExit(75000)) { $app.Kill(); throw 'Fixed runtime probe timed out' }
+          if ($app.ExitCode -ne 0) { throw 'Fixed runtime probe failed' }
+          $result = Get-Content -LiteralPath $env:TASK_TVB_CLIENT_REPORT -Raw | ConvertFrom-Json
+          if ($result.runtimeVersion -ne '158.0.4370.61') { throw "Probe selected an unexpected runtime: $($result.runtimeVersion)" }
+          Write-Output ('JADE_FIXED_RUNTIME_RESULT ' + ($result | ConvertTo-Json -Depth 14 -Compress))
