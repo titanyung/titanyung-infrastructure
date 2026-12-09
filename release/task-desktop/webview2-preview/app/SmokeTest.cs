@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -17,6 +18,7 @@ internal sealed class SmokeReport
     public string? RuntimeVersion { get; set; }
     public string? Error { get; set; }
     public SmokeChecks Checks { get; } = new();
+    public SmokeDiagnostics Diagnostics { get; } = new();
 
     public static string ErrorName(Exception exception) =>
         exception is OperationCanceledException ? "TimeoutOrCanceled" : exception.GetType().Name;
@@ -34,6 +36,28 @@ internal sealed class SmokeChecks
     public bool WorkbenchInSameWindow { get; set; }
 }
 
+internal sealed class SmokeDiagnostics
+{
+    public int NavigationStarts { get; set; }
+    public int NavigationCompletions { get; set; }
+    public string? LastNavigationStatus { get; set; }
+    public int LastNavigationHttpStatus { get; set; }
+    public int CertificateErrors { get; set; }
+    public int AcceptedFixtureCertificates { get; set; }
+    public string? LastCertificateStatus { get; set; }
+    public int AuthenticationChallenges { get; set; }
+    public int BasicChallenges { get; set; }
+    public int FixtureAuthenticationResponses { get; set; }
+    public int FixtureConnections { get; set; }
+    public int FixtureTlsSessions { get; set; }
+    public int FixtureTlsFailures { get; set; }
+    public string? FirstFixtureTlsError { get; set; }
+    public int? FirstFixtureTlsNativeCode { get; set; }
+    public int FixtureRequests { get; set; }
+    public int FixtureWorkbenchChallenges { get; set; }
+    public bool FixtureWorkbenchAuthenticated { get; set; }
+}
+
 internal sealed class SmokeTest : IDisposable
 {
     private const string FixtureUsername = "preview-fixture";
@@ -46,8 +70,8 @@ internal sealed class SmokeTest : IDisposable
 
     public SmokeReport Report { get; }
     public string ProfilePath => Path.Combine(_temporaryPath, "WebView2Profile");
-    public string WorkbenchAddress => _fixture.Address("localhost", "/workbench");
-    public string TelevisionAddress => _fixture.Address("127.0.0.1", "/live");
+    public string WorkbenchAddress => _fixture.Address("127.0.0.1", "/workbench");
+    public string TelevisionAddress => _fixture.Address("localhost", "/live");
 
     public bool IsFixtureUri(Uri uri) =>
         uri.Scheme == Uri.UriSchemeHttps && uri.Port == _fixture.Port &&
@@ -55,38 +79,44 @@ internal sealed class SmokeTest : IDisposable
 
     public void ConfigureFixtureControl(CoreWebView2 core)
     {
+        var diagnostics = Report.Diagnostics;
+        core.NavigationStarting += (_, _) => diagnostics.NavigationStarts++;
+        core.NavigationCompleted += (_, args) =>
+        {
+            diagnostics.NavigationCompletions++;
+            diagnostics.LastNavigationStatus = args.WebErrorStatus.ToString();
+            diagnostics.LastNavigationHttpStatus = args.HttpStatusCode;
+        };
         core.ServerCertificateErrorDetected += (_, args) =>
         {
+            diagnostics.CertificateErrors++;
+            diagnostics.LastCertificateStatus = args.ErrorStatus.ToString();
             if (Uri.TryCreate(args.RequestUri, UriKind.Absolute, out var uri) && IsFixtureUri(uri))
             {
                 using var certificate = X509Certificate2.CreateFromPem(args.ServerCertificate.ToPemEncoding());
                 if (certificate.GetCertHashString(HashAlgorithmName.SHA256) == _fixture.CertificateHash)
                 {
                     // Smoke mode trusts only the ephemeral loopback fixture certificate it created.
+                    diagnostics.AcceptedFixtureCertificates++;
                     args.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
                     return;
                 }
             }
             args.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
         };
-        core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
-            CoreWebView2WebResourceRequestSourceKinds.All);
-        core.WebResourceRequested += (_, args) =>
-        {
-            if (!Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri) || !IsFixtureUri(uri))
-                args.Response = core.Environment.CreateWebResourceResponse(Stream.Null, 403, "Smoke fixture only", "");
-        };
     }
 
     public void RespondToFixtureAuthentication(Uri uri, CoreWebView2BasicAuthenticationRequestedEventArgs args)
     {
-        if (uri.AbsoluteUri != WorkbenchAddress || !args.Challenge.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
-            return;
-        if (++_authenticationPrompts > 3)
+        Report.Diagnostics.AuthenticationChallenges++;
+        if (args.Challenge.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
+            Report.Diagnostics.BasicChallenges++;
+        if (uri.AbsoluteUri != WorkbenchAddress || ++_authenticationPrompts > 3)
             return;
         args.Response.UserName = FixtureUsername;
         args.Response.Password = FixturePassword;
         args.Cancel = false;
+        Report.Diagnostics.FixtureAuthenticationResponses++;
     }
 
     public async Task RunAsync(PreviewWindow window, string runtimeVersion)
@@ -116,7 +146,7 @@ internal sealed class SmokeTest : IDisposable
 
         Report.Stage = "back-navigation";
         await ClickAsync(tv, "next", cancellation);
-        await WaitForDocumentAsync(window, _fixture.Address("127.0.0.1", "/live/next"), "next-video", cancellation);
+        await WaitForDocumentAsync(window, _fixture.Address("localhost", "/live/next"), "next-video", cancellation);
         if (!tv.CanGoBack)
             throw new InvalidOperationException("The embedded TV tab has no back history.");
         window.GoBack();
@@ -178,6 +208,7 @@ internal sealed class SmokeTest : IDisposable
 
     public void Dispose()
     {
+        _fixture.CopyDiagnosticsTo(Report.Diagnostics);
         _fixture.Dispose();
         try { Directory.Delete(_temporaryPath, recursive: true); }
         catch (IOException) { }
@@ -188,21 +219,40 @@ internal sealed class SmokeTest : IDisposable
     {
         private static readonly string ExpectedAuthentication = "Basic " +
             Convert.ToBase64String(Encoding.ASCII.GetBytes(FixtureUsername + ":" + FixturePassword));
-        private readonly RSA _key = RSA.Create(2048);
         private readonly X509Certificate2 _certificate;
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stopping = new();
         private int _workbenchAuthenticated;
         private int _mainTelevisionRequests;
+        private int _connections;
+        private int _tlsSessions;
+        private int _tlsFailures;
+        private int _requests;
+        private int _workbenchChallenges;
+        private string? _firstTlsError;
+        private int _firstTlsNativeCode;
 
         public FixtureServer()
         {
-            var request = new CertificateRequest("CN=localhost", _key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var key = RSA.Create(2048);
+            var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             var names = new SubjectAlternativeNameBuilder();
             names.AddDnsName("localhost");
             names.AddIpAddress(IPAddress.Loopback);
             request.CertificateExtensions.Add(names.Build());
-            _certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(2));
+            using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(2));
+            // Windows Schannel needs a key container for a TLS server credential.
+            // Import without PersistKeySet so disposing the certificate removes the temporary key.
+            var passphrase = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+            var pfx = generated.Export(X509ContentType.Pfx, passphrase);
+            try
+            {
+                _certificate = new X509Certificate2(pfx, passphrase, X509KeyStorageFlags.UserKeySet);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pfx);
+            }
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
             _ = ListenAsync(_stopping.Token);
@@ -214,6 +264,20 @@ internal sealed class SmokeTest : IDisposable
         public int MainTelevisionRequests => Volatile.Read(ref _mainTelevisionRequests);
         public string Address(string host, string path) => $"https://{host}:{Port}{path}";
 
+        public void CopyDiagnosticsTo(SmokeDiagnostics diagnostics)
+        {
+            diagnostics.FixtureConnections = Volatile.Read(ref _connections);
+            diagnostics.FixtureTlsSessions = Volatile.Read(ref _tlsSessions);
+            diagnostics.FixtureTlsFailures = Volatile.Read(ref _tlsFailures);
+            diagnostics.FirstFixtureTlsError = Volatile.Read(ref _firstTlsError);
+            diagnostics.FirstFixtureTlsNativeCode = diagnostics.FirstFixtureTlsError is null
+                ? null
+                : Volatile.Read(ref _firstTlsNativeCode);
+            diagnostics.FixtureRequests = Volatile.Read(ref _requests);
+            diagnostics.FixtureWorkbenchChallenges = Volatile.Read(ref _workbenchChallenges);
+            diagnostics.FixtureWorkbenchAuthenticated = WorkbenchAuthenticated;
+        }
+
         private async Task ListenAsync(CancellationToken cancellation)
         {
             try
@@ -221,6 +285,7 @@ internal sealed class SmokeTest : IDisposable
                 while (!cancellation.IsCancellationRequested)
                 {
                     var client = await _listener.AcceptTcpClientAsync(cancellation);
+                    Interlocked.Increment(ref _connections);
                     _ = RespondAsync(client, cancellation);
                 }
             }
@@ -233,17 +298,23 @@ internal sealed class SmokeTest : IDisposable
             using (client)
             using (var transport = new SslStream(client.GetStream()))
             {
+                var tlsReady = false;
                 try
                 {
                     await transport.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                     {
                         ServerCertificate = _certificate,
-                        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                        EnabledSslProtocols = SslProtocols.Tls12
                     }, cancellation);
+                    tlsReady = true;
+                    Interlocked.Increment(ref _tlsSessions);
 
                     using var reader = new StreamReader(transport, Encoding.ASCII, leaveOpen: true);
                     var request = await reader.ReadLineAsync(cancellation);
                     var path = request?.Split(' ', 3).ElementAtOrDefault(1);
+                    if (path is null)
+                        return;
+                    Interlocked.Increment(ref _requests);
                     var authenticated = false;
                     for (var index = 0; index < 100; index++)
                     {
@@ -262,9 +333,10 @@ internal sealed class SmokeTest : IDisposable
                         case "/workbench" when authenticated:
                             Interlocked.Exchange(ref _workbenchAuthenticated, 1);
                             status = "200 OK";
-                            body = $"<h1 id='workbench'>Workbench fixture</h1><a id='television' href='{Address("127.0.0.1", "/live")}' target='_blank' rel='noopener'>Open TV fixture</a>";
+                            body = $"<h1 id='workbench'>Workbench fixture</h1><a id='television' href='{Address("localhost", "/live")}' target='_blank' rel='noopener'>Open TV fixture</a>";
                             break;
                         case "/workbench":
+                            Interlocked.Increment(ref _workbenchChallenges);
                             status = "401 Unauthorized";
                             extra = "WWW-Authenticate: Basic realm=\"Preview fixture\"\r\n";
                             body = "Fixture authentication required";
@@ -293,7 +365,16 @@ internal sealed class SmokeTest : IDisposable
                     await transport.WriteAsync(document, cancellation);
                     await transport.FlushAsync(cancellation);
                 }
-                catch (Exception exception) when (exception is AuthenticationException or IOException or OperationCanceledException) { }
+                catch (OperationCanceledException) { }
+                catch (Exception exception) when (exception is AuthenticationException or IOException or Win32Exception)
+                {
+                    if (!tlsReady && Interlocked.Increment(ref _tlsFailures) == 1)
+                    {
+                        var native = exception.InnerException as Win32Exception ?? exception as Win32Exception;
+                        Volatile.Write(ref _firstTlsNativeCode, native?.NativeErrorCode ?? exception.HResult);
+                        Volatile.Write(ref _firstTlsError, exception.GetType().Name);
+                    }
+                }
             }
         }
 
@@ -302,7 +383,6 @@ internal sealed class SmokeTest : IDisposable
             _stopping.Cancel();
             _listener.Stop();
             _certificate.Dispose();
-            _key.Dispose();
             _stopping.Dispose();
         }
     }

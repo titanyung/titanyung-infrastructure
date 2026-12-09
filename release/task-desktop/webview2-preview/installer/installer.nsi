@@ -34,7 +34,7 @@ Name "${PREVIEW_NAME}"
 OutFile "${OUTPUT_FILE}"
 RequestExecutionLevel user
 CRCCheck force
-SetCompressor /SOLID lzma
+SetCompressor lzma
 InstallDir "$LOCALAPPDATA\Programs\${PREVIEW_DIR}"
 Page instfiles
 UninstPage uninstConfirm
@@ -87,7 +87,10 @@ Function EnsureWebView2Runtime
 
   InitPluginsDir
   ClearErrors
+  # The redistributable is already compressed and is only needed on machines without the runtime.
+  SetCompress off
   File /oname=$PLUGINSDIR\${RUNTIME_EXE} "${WEBVIEW2_RUNTIME_INSTALLER}"
+  SetCompress auto
   ${If} ${Errors}
     MessageBox MB_OK|MB_ICONSTOP "无法解压 Microsoft WebView2 Runtime 安装程序。请检查磁盘空间后重新运行安装。" /SD IDOK
     SetErrorLevel 5
