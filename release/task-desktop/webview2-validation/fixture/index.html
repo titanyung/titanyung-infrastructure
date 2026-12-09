@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebView2 DRM capability test</title>
+<script type="module">
+  const h264 = 'video/mp4; codecs="avc1.42E01E"';
+  const aac = 'audio/mp4; codecs="mp4a.40.2"';
+  const configurations = [
+    ['com.widevine.alpha', ''],
+    ['com.widevine.alpha', 'SW_SECURE_CRYPTO'],
+    ['com.widevine.alpha', 'SW_SECURE_DECODE'],
+    ['com.microsoft.playready.recommendation', ''],
+    ['com.microsoft.playready.recommendation', '2000'],
+    ['com.microsoft.playready.recommendation', '3000'],
+    ['com.microsoft.playready.recommendation.3000', '3000'],
+    ['com.microsoft.playready', '']
+  ];
+
+  async function probe([keySystem, robustness]) {
+    const result = {keySystem, robustness, access: false, mediaKeysCreated: false};
+    const video = {contentType: h264};
+    if (robustness) video.robustness = robustness;
+
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new DOMException('DRM probe timed out', 'TimeoutError')), 7000);
+    });
+    try {
+      const access = await Promise.race([navigator.requestMediaKeySystemAccess(keySystem, [{
+        initDataTypes: ['cenc'],
+        videoCapabilities: [video],
+        sessionTypes: ['temporary']
+      }]), timeout]);
+      result.access = true;
+      await Promise.race([access.createMediaKeys(), timeout]);
+      result.mediaKeysCreated = true;
+    } catch (error) {
+      result.error = error.name;
+    } finally {
+      clearTimeout(timer);
+    }
+    return result;
+  }
+
+  const keySystems = await Promise.all(configurations.map(probe));
+  window.chrome.webview.postMessage({
+    secureContext: window.isSecureContext,
+    emeApi: typeof navigator.requestMediaKeySystemAccess === 'function',
+    h264: MediaSource.isTypeSupported(h264),
+    aac: MediaSource.isTypeSupported(aac),
+    keySystems
+  });
+</script>

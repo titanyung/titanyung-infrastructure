@@ -1,0 +1,40 @@
+name: Task Desktop WebView2 validation
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths:
+      - '.github/workflows/task-desktop-webview2-validation.yml'
+      - 'release/task-desktop/webview2-validation/**'
+permissions:
+  contents: read
+jobs:
+  webview2-drm:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Check out the isolated validation branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build a native WebView2 window
+        working-directory: release/task-desktop/webview2-validation
+        run: dotnet build --configuration Release --runtime win-x64 --self-contained false
+      - name: Probe DRM from a secure page inside WebView2
+        working-directory: release/task-desktop/webview2-validation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TASK_WEBVIEW2_REPORT = Join-Path $env:RUNNER_TEMP 'task-webview2.json'
+          $app = Join-Path $PWD 'bin/Release/net8.0-windows/win-x64/WebView2Validation.exe'
+          $process = Start-Process -FilePath $app -PassThru
+          if (-not $process.WaitForExit(70000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'WebView2 host did not finish'
+          }
+          $report = Get-Content -LiteralPath $env:TASK_WEBVIEW2_REPORT -Raw | ConvertFrom-Json
+          $compact = $report | ConvertTo-Json -Depth 8 -Compress
+          Write-Output "WEBVIEW2_RESULT $compact"
+          @('### Native Windows WebView2 DRM probe', '', '```json', ($report | ConvertTo-Json -Depth 8), '```') | Add-Content $env:GITHUB_STEP_SUMMARY
+          if ($process.ExitCode -ne 0 -or -not $report.browser.secureContext -or -not $report.browser.emeApi -or $report.browser.keySystems.Count -ne 8) {
+            throw 'WebView2 embedding or EME diagnostic did not complete'
+          }
