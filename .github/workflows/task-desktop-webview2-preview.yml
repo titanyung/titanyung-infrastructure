@@ -54,11 +54,7 @@ jobs:
           $digest = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           "$digest  $(Split-Path -Leaf $setup)" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
           Write-Output "SETUP_SHA256 $digest $((Get-Item -LiteralPath $setup).Length)"
-      - name: Install, launch, reinstall, and uninstall the exact package
-        run: |
-          $setup = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview/deliverables/Titanyung-Task-WebView2-Preview-Setup-windows-x64.exe'
-          ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup
-      - name: Upload the verified installer and SHA-256
+      - name: Archive the installer and its SHA-256 for this validation run
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
           name: Titanyung-Task-WebView2-Preview-windows-x64
@@ -66,3 +62,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+      - name: Install, launch, reinstall, and uninstall the exact package
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview/deliverables/Titanyung-Task-WebView2-Preview-Setup-windows-x64.exe'
+          ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup

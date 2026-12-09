@@ -30,8 +30,12 @@ function Invoke-CheckedProcess {
 function Assert-Shortcut {
     param([string]$Link, [string]$Target)
     if (-not (Test-Path -LiteralPath $Link)) { throw "Missing shortcut $Link" }
-    $shell = New-Object -ComObject WScript.Shell
-    $actual = $shell.CreateShortcut($Link).TargetPath
+    if (-not (Test-Path -LiteralPath $Target -PathType Leaf)) { throw "Expected shortcut target is missing at '$Target'" }
+    $shell = New-Object -ComObject Shell.Application
+    $folder = $shell.Namespace([string](Split-Path -Parent $Link))
+    $entry = $folder.ParseName([string](Split-Path -Leaf $Link))
+    $actual = $entry.ExtendedProperty('System.Link.TargetParsingPath')
+    if (-not $actual) { $actual = $entry.GetLink.Path }
     if (-not $actual -or [IO.Path]::GetFullPath($actual) -ne [IO.Path]::GetFullPath($Target)) {
         throw "Shortcut '$Link' targets '$actual', expected '$Target'"
     }
@@ -71,7 +75,15 @@ foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthenticat
     if ($smoke.checks.$check -ne $true) { throw "Missing installed app check $check" }
 }
 
-$previewProcess = Start-Process -FilePath $app -PassThru
+Start-Process -FilePath $desktopLink
+$previewProcess = $null
+$launchDeadline = [DateTime]::UtcNow.AddSeconds(15)
+while (-not $previewProcess -and [DateTime]::UtcNow -lt $launchDeadline) {
+    $previewProcess = Get-Process -Name 'TaskWebView2Preview' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $app } | Select-Object -First 1
+    if (-not $previewProcess) { Start-Sleep -Milliseconds 250 }
+}
+if (-not $previewProcess) { throw 'Opening the desktop shortcut did not launch the installed app' }
 try {
     if ($previewProcess.WaitForExit(1000)) { throw 'Preview exited during normal startup' }
     $blockedSetup = Start-Process -FilePath $Setup -ArgumentList '/S' -PassThru
