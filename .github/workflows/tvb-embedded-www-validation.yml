@@ -1,0 +1,46 @@
+name: Validate embedded Jade canonical route
+on:
+  push:
+    branches: [codex/tvb-embedded-www-validation-20261209]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Verify the source snapshot and publish the app into runner temporary storage
+        shell: pwsh
+        run: |
+          $files = @{
+            'PreviewWindow.cs' = 'c915d42565a6b83f8ae4f0dbc4b63db9505a36723818b8f09b0dcb55fb2fcea2'
+            'SmokeTest.cs' = 'cfe6c51eb2295df444c8cdffe04c3fbd496188d63d30644e998bc5d23061659c'
+          }
+          $source = 'release/task-desktop/webview2-preview/app'
+          foreach ($entry in $files.GetEnumerator()) {
+            $actual = (Get-FileHash -LiteralPath (Join-Path $source $entry.Key) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $entry.Value) { throw "Source hash mismatch for $($entry.Key)" }
+            Write-Output "SOURCE_SHA256 $($entry.Key) $actual"
+          }
+          $payload = Join-Path $env:RUNNER_TEMP 'TaskWebView2EmbeddedValidation'
+          dotnet publish "$source/TaskWebView2Preview.csproj" -c Release -r win-x64 --self-contained true -o $payload -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run the native WinForms and WebView2 loopback smoke test
+        shell: pwsh
+        run: |
+          $payload = Join-Path $env:RUNNER_TEMP 'TaskWebView2EmbeddedValidation'
+          $app = Join-Path $payload 'TaskWebView2Preview.exe'
+          $env:TASK_WEBVIEW2_SMOKE_REPORT = Join-Path $env:RUNNER_TEMP 'task-webview2-embedded-smoke.json'
+          $process = Start-Process -FilePath $app -ArgumentList '--smoke-test' -PassThru
+          if (-not $process.WaitForExit(120000)) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            throw 'The native WebView2 smoke test timed out.'
+          }
+          $report = Get-Content -LiteralPath $env:TASK_WEBVIEW2_SMOKE_REPORT -Raw | ConvertFrom-Json
+          Write-Output ('NATIVE_WEBVIEW2_SMOKE ' + ($report | ConvertTo-Json -Depth 8 -Compress))
+          if ($process.ExitCode -ne 0 -or -not $report.passed -or -not $report.checks.jadeAddressFromDashboard -or -not $report.checks.televisionFromDashboard) {
+            throw "Native WebView2 smoke test failed at $($report.stage)."
+          }

@@ -132,11 +132,12 @@ internal sealed class SmokeTest : IDisposable
     {
         const string dashboard = "https://nav.titanyung.top/";
         const string homepage = "https://www.mytvsuper.com/tc/home/";
-        const string jade = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+        const string jade = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
         if (PreviewWindow.DashboardJadeAddress(dashboard, homepage) != jade ||
             PreviewWindow.DashboardJadeAddress("https://task.titanyung.top/", "https://www.mytvsuper.com/") != jade ||
             PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com/tc/live/81/翡翠台/") != jade ||
             PreviewWindow.DashboardJadeAddress(dashboard, jade) != jade ||
+            PreviewWindow.DashboardJadeAddress(dashboard, "https://mytvsuper.com/tc/live/81/翡翠台/") != jade ||
             PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com/tc/live/82/") is not null ||
             PreviewWindow.DashboardJadeAddress(dashboard, homepage + "?next=account") is not null ||
             PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com.example.invalid/tc/home/") is not null ||

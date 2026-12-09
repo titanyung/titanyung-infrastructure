@@ -6,7 +6,7 @@ namespace Titanyung.WebView2Preview;
 internal sealed class PreviewWindow : Form
 {
     private const string Workbench = "https://task.titanyung.top/";
-    private const string JadeLive = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+    private const string JadeLive = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
     private const string MyTvProfile = "MyTvSuper";
     private readonly PreviewWindow _workspace;
     private readonly SmokeTest? _smoke;
