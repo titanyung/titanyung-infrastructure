@@ -1,0 +1,27 @@
+name: Task Desktop WebView2 app smoke check
+on:
+  push:
+    branches: [codex/verify-task-desktop-windows]
+    paths: ['.github/workflows/task-desktop-webview2-app-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: de8960b0b852196aa4dd9743b7f3ea309d5a3a83
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $publish = Join-Path $env:RUNNER_TEMP 'preview-publish'
+          dotnet publish release/task-desktop/webview2-preview/app/TaskWebView2Preview.csproj -c Release -r win-x64 --self-contained true -o $publish -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TASK_WEBVIEW2_SMOKE_REPORT = Join-Path $env:RUNNER_TEMP 'preview-smoke.json'
+          $process = Start-Process -FilePath (Join-Path $publish 'TaskWebView2Preview.exe') -ArgumentList '--smoke-test' -PassThru
+          if (-not $process.WaitForExit(110000)) { throw 'Preview did not exit' }
+          $report = Get-Content $env:TASK_WEBVIEW2_SMOKE_REPORT -Raw | ConvertFrom-Json
+          Write-Output ('WEBVIEW2_STAGED_SMOKE ' + ($report | ConvertTo-Json -Depth 8 -Compress))
+          if ($process.ExitCode -ne 0 -or -not $report.passed) { throw 'Preview smoke checks failed' }
