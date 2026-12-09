@@ -69,11 +69,20 @@ internal static class Program
             try
             {
                 var fixturePath = Path.Combine(_temporary, "Fixture");
+                var userData = Path.Combine(_temporary, "WebView2");
                 Directory.CreateDirectory(fixturePath);
                 File.WriteAllText(Path.Combine(fixturePath, "index.html"), FixtureHtml);
-                var options = new CoreWebView2EnvironmentOptions { ReleaseChannels = CoreWebView2ReleaseChannels.Stable };
-                var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(_temporary, "WebView2"), options)
+                Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", userData, EnvironmentVariableTarget.Process);
+                var options = new CoreWebView2EnvironmentOptions
+                {
+                    ReleaseChannels = CoreWebView2ReleaseChannels.Stable,
+                    ExclusiveUserDataFolderAccess = true
+                };
+                var environment = await CoreWebView2Environment.CreateAsync(null, userData, options)
                     .WaitAsync(cancellation);
+                if (!string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(environment.UserDataFolder)),
+                    Path.GetFullPath(userData), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The runtime did not select the isolated diagnostic data folder.");
                 var native = CheckNativeGptAsync(cancellation);
                 var basic = CheckProfileAsync(environment, CoreWebView2TrackingPreventionLevel.Basic, 0, fixturePath, cancellation);
                 var none = CheckProfileAsync(environment, CoreWebView2TrackingPreventionLevel.None, 1, fixturePath, cancellation);

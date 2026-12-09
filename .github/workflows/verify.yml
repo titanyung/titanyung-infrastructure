@@ -39,6 +39,7 @@ jobs:
           New-Item -ItemType Directory -Path $profile -Force | Out-Null
           $sentinel = Join-Path $profile 'test-existing-profile.txt'
           Set-Content -LiteralPath $sentinel -Value 'original-profile'
+          $env:WEBVIEW2_USER_DATA_FOLDER = $profile
           $env:TASK_TVB_CLIENT_REPORT = Join-Path $env:RUNNER_TEMP 'tvb-diagnostic-report.json'
           $diagnostic = Start-Process -FilePath $download -ArgumentList '/S' -PassThru
           try {
@@ -62,7 +63,10 @@ jobs:
                 throw "Original installation was modified: $name"
               }
             }
-            if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'original-profile') { throw 'Existing profile was modified' }
+            $profileItems = @(Get-ChildItem -LiteralPath $profile -Force)
+            if ($profileItems.Count -ne 1 -or (Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'original-profile') {
+              throw 'Existing browser data folder was used or modified'
+            }
             Write-Output ('TVB_DIAGNOSTIC_WINDOWS_OK ' + ($report | ConvertTo-Json -Depth 12 -Compress))
           } finally {
             if (-not $diagnostic.HasExited) { $diagnostic.Kill() }
