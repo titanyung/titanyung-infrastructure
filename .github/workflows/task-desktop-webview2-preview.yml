@@ -113,7 +113,7 @@ jobs:
           $secondary = Join-Path $deliverables 'WebView2-preview-secondary.png'
           $notes = Join-Path $deliverables 'draft-notes.md'
           @(
-            '任务管理系统 Windows x64。myTV SUPER 使用独立的 WebView2 播放资料和跟踪防护设置。'
+            '任务管理系统 Windows x64。myTV SUPER 使用独立的 WebView2 播放资料，跟踪防护设为「基本」。'
             ''
             '可直接升级先前的 WebView2 预览，保留已有浏览资料。内含 .NET 和 WebView2 离线运行时。'
             ''

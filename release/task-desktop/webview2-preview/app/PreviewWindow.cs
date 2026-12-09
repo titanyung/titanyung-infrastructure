@@ -188,9 +188,9 @@ internal sealed class PreviewWindow : Form
             throw new OperationCanceledException();
 
         var core = CurrentCore!;
-        // myTV SUPER requires its advertising tag to initialize the player.
+        // The Basic level lets the player use the Google tag's storage in this profile.
         if (_usesMyTvProfile)
-            core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.None;
+            core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Basic;
         ConfigureBrowser(core);
         _ready = true;
         UpdateChrome();

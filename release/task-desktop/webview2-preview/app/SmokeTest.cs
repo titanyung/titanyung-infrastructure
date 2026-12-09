@@ -183,7 +183,7 @@ internal sealed class SmokeTest : IDisposable
         Report.Checks.TelevisionFromDashboard = true;
         VerifyJadeAddress();
         if (tv.Profile.ProfileName == workbench.Profile.ProfileName ||
-            tv.Profile.PreferredTrackingPreventionLevel != CoreWebView2TrackingPreventionLevel.None ||
+            tv.Profile.PreferredTrackingPreventionLevel != CoreWebView2TrackingPreventionLevel.Basic ||
             dashboard.Profile.ProfileName != workbench.Profile.ProfileName ||
             dashboard.Profile.PreferredTrackingPreventionLevel != originalTrackingLevel ||
             workbench.Profile.PreferredTrackingPreventionLevel != originalTrackingLevel)
