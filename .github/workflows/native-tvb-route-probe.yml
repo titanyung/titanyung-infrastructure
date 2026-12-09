@@ -1,4 +1,4 @@
-name: Verify the corrected dashboard Jade route in WebView2
+name: Compare the official Jade URL in Chrome and WebView2
 on: push
 permissions:
   contents: read
@@ -15,6 +15,21 @@ jobs:
           ref: 89379622e8ad555021eb41321bfba6451b0f3d3f
           path: released-source
           persist-credentials: false
+      - name: Open the Jade URL in fresh Chrome on this runner
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'tvb-chrome-probe'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          Copy-Item -LiteralPath 'tvb-route-probe/chrome-probe.cjs' -Destination $work
+          Push-Location $work
+          try {
+            npm install --no-package-lock --no-save --no-fund --no-audit playwright-core@1.58.2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            node chrome-probe.cjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
       - name: Run a native trace with the updated navigation logic
         shell: pwsh
         run: |
