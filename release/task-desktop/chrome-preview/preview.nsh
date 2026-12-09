@@ -1,0 +1,7 @@
+!define PREVIEW_NAME "任务管理系统 Chrome 预览"
+!define PREVIEW_DIR "Titanyung Task Chrome Preview"
+!define PREVIEW_EXE "Titanyung-Task-Chrome-Preview.exe"
+!define PREVIEW_UNINSTALLER "Uninstall Titanyung Task Chrome Preview.exe"
+!define PREVIEW_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\TitanyungTaskChromePreview"
+!define WORKBENCH_URL "https://task.titanyung.top/"
+!define TVB_URL "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/"
