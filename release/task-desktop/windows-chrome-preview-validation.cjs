@@ -87,9 +87,10 @@ async function main() {
       if (startError) throw startError;
       try {
         const [port, route] = (await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).trim().split(/\r?\n/);
+        if (!/^\d+$/.test(port) || !route?.startsWith('/devtools/browser/')) return null;
         return 'ws://127.0.0.1:' + port + route;
       } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
+        if (!['ENOENT', 'EBUSY', 'EPERM'].includes(error.code)) throw error;
         return null;
       }
     }, 'the isolated Chrome test process');
