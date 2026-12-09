@@ -31,7 +31,11 @@ function Assert-Shortcut {
     param([string]$Link, [string]$Target)
     if (-not (Test-Path -LiteralPath $Link)) { throw "Missing shortcut $Link" }
     $shell = New-Object -ComObject WScript.Shell
-    if ($shell.CreateShortcut($Link).TargetPath -ne $Target) { throw "Wrong target for $Link" }
+    $actual = $shell.CreateShortcut($Link).TargetPath
+    if (-not $actual -or [IO.Path]::GetFullPath($actual) -ne [IO.Path]::GetFullPath($Target)) {
+        throw "Shortcut '$Link' targets '$actual', expected '$Target'"
+    }
+    if (-not (Test-Path -LiteralPath $actual -PathType Leaf)) { throw "Shortcut target does not exist at '$actual'" }
 }
 
 foreach ($path in @($installDir, $profile, $desktopLink, $startLink, $removeLink, $arp)) {
