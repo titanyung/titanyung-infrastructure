@@ -68,7 +68,7 @@ function loadOfficialSample() {
   const production = Array.from(backend?.options ?? []).find(option => option.textContent.trim() === 'Production');
   const h264 = Array.from(asset?.options ?? []).find(option => option.textContent.trim() === 'Tears of Steel / H264');
   const button = document.getElementById('loadContentBtn');
-  if (!production || !h264 || !button || typeof window.shaka?.Player !== 'function') return false;
+  if (!production || !h264 || typeof button?.onclick !== 'function' || typeof window.shaka?.Player !== 'function') return false;
   backend.value = production.value;
   asset.value = h264.value;
   button.click();
@@ -84,6 +84,11 @@ function officialSampleStatus() {
   }
   return {
     decodedVideo: Boolean(video && video.currentTime >= 2 && video.getVideoPlaybackQuality().totalVideoFrames > 0),
+    loadStarted: log.includes('Loading content:'),
+    readyState: video?.readyState ?? null,
+    networkState: video?.networkState ?? null,
+    secondsPlayed: video?.currentTime ?? null,
+    hasLabError: /^Error:/m.test(log),
     vmpStatus: Array.from(log.matchAll(/<<\s+LICENSE\s*\|\s*(PLATFORM_[A-Z_]+)/g)).at(-1)?.[1] ?? null,
     error: log.match(/Shaka Error ([A-Z0-9_]+\.[A-Z0-9_]+)/i)?.[1] ?? null,
     mediaError: video?.error?.code ?? null
