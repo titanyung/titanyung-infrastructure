@@ -233,7 +233,7 @@ try {
     }
 }
 if (-not $smoke.passed -or -not $smoke.runtimeVersion) { throw 'Installed app smoke test did not pass' }
-foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'linksOpenInNewWindow', 'scriptPopupOpensInNewWindow', 'nativeBackNavigation', 'reloadNavigation', 'televisionFromDashboard', 'brandingRestored', 'workbenchWindowPreserved', 'narrowChromeFits')) {
+foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'linksOpenInNewWindow', 'scriptPopupOpensInNewWindow', 'nativeBackNavigation', 'reloadNavigation', 'televisionFromDashboard', 'jadeAddressFromDashboard', 'brandingRestored', 'workbenchWindowPreserved', 'narrowChromeFits')) {
     if ($smoke.checks.$check -ne $true) { throw "Missing installed app check $check" }
 }
 

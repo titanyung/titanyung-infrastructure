@@ -6,6 +6,7 @@ namespace Titanyung.WebView2Preview;
 internal sealed class PreviewWindow : Form
 {
     private const string Workbench = "https://task.titanyung.top/";
+    private const string JadeLive = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
     private readonly PreviewWindow _workspace;
     private readonly SmokeTest? _smoke;
     private readonly string _defaultPageTitle;
@@ -195,6 +196,13 @@ internal sealed class PreviewWindow : Form
                 args.Cancel = true;
                 return;
             }
+            if (args.IsUserInitiated && !args.IsRedirected &&
+                DashboardJadeAddress(core.Source, args.Uri) is { } jade)
+            {
+                args.Cancel = true;
+                _ = OpenSecondaryWindowAsync(popup => popup.Navigate(jade));
+                return;
+            }
             _navigationId = args.NavigationId;
             SetStatus("正在加载…");
         };
@@ -236,14 +244,51 @@ internal sealed class PreviewWindow : Form
         address == "about:blank" ||
         (TryWebAddress(address, out var uri) && (_smoke is null || _smoke.IsFixtureUri(uri!)));
 
+    internal static string? DashboardJadeAddress(string source, string address)
+    {
+        if (!Uri.TryCreate(source, UriKind.Absolute, out var opener) ||
+            opener.Scheme != Uri.UriSchemeHttps || !opener.IsDefaultPort || opener.UserInfo.Length != 0 ||
+            opener.Host is not ("task.titanyung.top" or "nav.titanyung.top") ||
+            !Uri.TryCreate(address, UriKind.Absolute, out var target) ||
+            target.Scheme != Uri.UriSchemeHttps || !target.IsDefaultPort || target.UserInfo.Length != 0 ||
+            target.Host is not ("mytvsuper.com" or "www.mytvsuper.com") ||
+            target.Query.Length != 0 || target.Fragment.Length != 0)
+            return null;
+
+        var path = Uri.UnescapeDataString(target.AbsolutePath).TrimEnd('/');
+        return path is "" or "/tc" or "/tc/home" or "/tc/live/81" or "/tc/live/81/翡翠台" ? JadeLive : null;
+    }
+
     private async void OpenPopupAsync(CoreWebView2NewWindowRequestedEventArgs args)
     {
         args.Handled = true;
-        var environment = _environment;
-        if (environment is null || _closing || _workspace._closing || !IsAllowedNavigation(args.Uri))
+        if (!IsAllowedNavigation(args.Uri))
             return;
 
+        var jade = DashboardJadeAddress(CurrentCore?.Source ?? "", args.Uri);
         var deferral = args.GetDeferral();
+        try
+        {
+            await OpenSecondaryWindowAsync(core =>
+            {
+                if (jade is null)
+                    args.NewWindow = core;
+                else
+                    core.Navigate(jade);
+            });
+        }
+        finally
+        {
+            deferral.Complete();
+        }
+    }
+
+    private async Task OpenSecondaryWindowAsync(Action<CoreWebView2> navigate)
+    {
+        var environment = _environment;
+        if (environment is null || _closing || _workspace._closing)
+            return;
+
         PreviewWindow? popup = null;
         try
         {
@@ -252,7 +297,7 @@ internal sealed class PreviewWindow : Form
             if (_closing || _workspace._closing)
                 return;
 
-            args.NewWindow = core;
+            navigate(core);
             _lastOpenedWindow = popup;
             popup.BringForward();
             popup = null;
@@ -266,7 +311,6 @@ internal sealed class PreviewWindow : Form
         {
             if (popup is not null && !popup.IsDisposed)
                 popup.Close();
-            deferral.Complete();
         }
     }
 

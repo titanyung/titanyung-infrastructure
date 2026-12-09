@@ -34,6 +34,7 @@ internal sealed class SmokeChecks
     public bool NativeBackNavigation { get; set; }
     public bool ReloadNavigation { get; set; }
     public bool TelevisionFromDashboard { get; set; }
+    public bool JadeAddressFromDashboard { get; set; }
     public bool BrandingRestored { get; set; }
     public bool WorkbenchWindowPreserved { get; set; }
     public bool NarrowChromeFits { get; set; }
@@ -123,6 +124,25 @@ internal sealed class SmokeTest : IDisposable
         Report.Diagnostics.FixtureAuthenticationResponses++;
     }
 
+    private void VerifyJadeAddress()
+    {
+        const string dashboard = "https://nav.titanyung.top/";
+        const string homepage = "https://www.mytvsuper.com/tc/home/";
+        const string jade = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+        if (PreviewWindow.DashboardJadeAddress(dashboard, homepage) != jade ||
+            PreviewWindow.DashboardJadeAddress("https://task.titanyung.top/", "https://www.mytvsuper.com/") != jade ||
+            PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com/tc/live/81/翡翠台/") != jade ||
+            PreviewWindow.DashboardJadeAddress(dashboard, jade) != jade ||
+            PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com/tc/live/82/") is not null ||
+            PreviewWindow.DashboardJadeAddress(dashboard, homepage + "?next=account") is not null ||
+            PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com.example.invalid/tc/home/") is not null ||
+            PreviewWindow.DashboardJadeAddress("https://nav.titanyung.top.example.invalid/", homepage) is not null ||
+            PreviewWindow.DashboardJadeAddress(jade, homepage) is not null)
+            throw new InvalidOperationException("The dashboard Jade URL changed an unrelated navigation or missed the live channel.");
+
+        Report.Checks.JadeAddressFromDashboard = true;
+    }
+
     public async Task RunAsync(PreviewWindow window, string runtimeVersion)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -156,6 +176,7 @@ internal sealed class SmokeTest : IDisposable
         if (televisionWindow.Handle == dashboardWindow.Handle || tv == dashboard || window.BrowserWindowCount != 3 || dashboard.Source != DashboardAddress)
             throw new InvalidOperationException("The dashboard television link did not open its own window.");
         Report.Checks.TelevisionFromDashboard = true;
+        VerifyJadeAddress();
         if (window.Text != PreviewTheme.AppName || !televisionWindow.Text.EndsWith(" · " + PreviewTheme.AppName, StringComparison.Ordinal) ||
             window.Icon != PreviewTheme.WindowIcon || televisionWindow.Icon != PreviewTheme.WindowIcon ||
             window.NavigationButtonCount != 3 || televisionWindow.NavigationButtonCount != 3)

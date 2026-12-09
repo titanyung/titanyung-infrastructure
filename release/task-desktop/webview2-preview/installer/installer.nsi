@@ -16,7 +16,7 @@ Unicode true
   !error "APP_EXE was not found in APP_SOURCE_DIR."
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "3.1.5"
+  !define APP_VERSION "3.1.6"
 !endif
 !ifndef OUTPUT_FILE
   !define OUTPUT_FILE "Titanyung-Task-WebView2-Preview-Setup-windows-x64.exe"

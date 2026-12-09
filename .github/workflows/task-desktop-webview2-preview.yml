@@ -9,8 +9,8 @@ permissions:
   contents: read
   actions: read
 env:
-  PREVIEW_VERSION: '3.1.5'
-  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.5-windows-x64.exe
+  PREVIEW_VERSION: '3.1.6'
+  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.6-windows-x64.exe
 jobs:
   windows-installer:
     runs-on: windows-2025
@@ -113,7 +113,7 @@ jobs:
           $secondary = Join-Path $deliverables 'WebView2-preview-secondary.png'
           $notes = Join-Path $deliverables 'draft-notes.md'
           @(
-            '任务管理系统 Windows x64。升级时自动关闭当前安装中的任务管理系统窗口，避免同名进程阻止安装。'
+            '任务管理系统 Windows x64。从看板打开 myTV SUPER 时，翡翠台 81 直播会在应用内的独立窗口打开。'
             ''
             '可直接升级先前的 WebView2 预览，保留已有浏览资料。内含 .NET 和 WebView2 离线运行时。'
             ''
