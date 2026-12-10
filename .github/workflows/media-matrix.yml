@@ -1,0 +1,36 @@
+name: Compare Windows browser media capabilities
+on:
+  push:
+    branches: [codex/lab-tvb-windows-media-matrix-20261210]
+permissions:
+  contents: read
+jobs:
+  media-matrix:
+    runs-on: windows-2025
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install a version-pinned stock Chromium and public Shaka test player
+        shell: pwsh
+        working-directory: media-matrix
+        run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1.56.1 shaka-player@5.3.7
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\node_modules\.bin\playwright.cmd install chromium --no-shell
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath 'node_modules/shaka-player/dist/shaka-player.compiled.js' -Destination 'shaka-player.compiled.js'
+      - name: Build the standalone WebView2 test using the app's SDK version
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'TvbMediaMatrix'
+          dotnet publish media-matrix/MediaMatrix.csproj -c Release -r win-x64 --self-contained true -o $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure Chrome, stock Chromium and the app's WebView2 media configuration
+        shell: pwsh
+        working-directory: media-matrix
+        run: |
+          $native = Join-Path $env:RUNNER_TEMP 'TvbMediaMatrix/TaskWebView2Preview.exe'
+          node browser-check.cjs $PWD.Path $native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
