@@ -1,0 +1,23 @@
+name: Compare myTV SUPER in WebView2 regular and InPrivate
+on:
+  push:
+    branches: [codex/lab-webview2-inprivate-20261210-echeck]
+permissions:
+  contents: read
+jobs:
+  inprivate-comparison:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Build isolated Windows diagnostic
+        shell: pwsh
+        run: |
+          $payload = Join-Path $env:RUNNER_TEMP 'tvb-webview2-inprivate-lab'
+          dotnet publish inprivate-lab/TaskTvbClientDiagnostics.csproj -c Release -r win-x64 --self-contained true -o $payload
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compare separate fresh Basic profiles on the same installed runtime
+        shell: pwsh
+        run: ./inprivate-lab/run.ps1
