@@ -1,0 +1,104 @@
+name: Build and verify the Windows guest retry test package
+on:
+  push:
+    branches: [codex/validate-guest-test-3.1.8]
+permissions:
+  contents: read
+env:
+  TEST_VERSION: '3.1.8'
+  SETUP_NAME: Titanyung-Task-Guest-Test-3.1.8-windows-x64.exe
+jobs:
+  windows-test:
+    runs-on: windows-2025
+    timeout-minutes: 16
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Package verified application with existing WebView2 required
+        id: build
+        run: |
+          $source = 'release/task-desktop/webview2-preview'
+          $hashes = @{
+            'NavigationChrome.cs' = '51942ef0ec2030b702155ba9b5fc03c68161edb96cb313656370c3935c55f229'
+            'PreviewWindow.cs' = '2ff015c171ffaf92000dd23a2b08bdd653fce4cdb4589fedebb5de8174703195'
+            'SmokeTest.cs' = 'a8edd5d0976a50c11cfbe9067f479ab5d87df0d04128761e955694c543d954d2'
+          }
+          foreach ($file in $hashes.Keys) {
+            if ((Get-FileHash -LiteralPath "$source/app/$file").Hash.ToLowerInvariant() -ne $hashes[$file]) {
+              throw "Unexpected verified source file $file"
+            }
+          }
+          $layout = Join-Path $env:RUNNER_TEMP 'GuestRetryTest'
+          $app = Join-Path $layout 'app'
+          $deliverables = Join-Path $layout 'download'
+          New-Item -ItemType Directory -Path $deliverables | Out-Null
+          dotnet publish "$source/app/TaskWebView2Preview.csproj" -c Release -r win-x64 --self-contained true -o $app -p:DebugType=None -p:DebugSymbols=false "-p:Version=$env:TEST_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $setup = Join-Path $deliverables $env:SETUP_NAME
+          & $compiler /WX /V3 /INPUTCHARSET UTF8 /DEXISTING_WEBVIEW2_ONLY "/DAPP_SOURCE_DIR=$app" "/DOUTPUT_FILE=$setup" "/DAPP_VERSION=$env:TEST_VERSION" "$source/installer/installer.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant()
+          "$hash  $env:SETUP_NAME" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
+          "sha256=$hash" | Add-Content $env:GITHUB_OUTPUT
+          Write-Output "GUEST_TEST_SETUP sha256=$hash bytes=$((Get-Item -LiteralPath $setup).Length)"
+      - name: Verify installation, 3.1.7 upgrade, Windows guest retry and cleanup
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'GuestRetryTest'
+          $setup = Join-Path $layout "download/$env:SETUP_NAME"
+          $previous = Join-Path $layout 'previous-317.exe'
+          Invoke-WebRequest -Uri 'https://media.githubusercontent.com/media/titanyung/titanyung-infrastructure/ab1ee0019d10d91f6abf8570d8c51f4bed210d26/Titanyung-Task-WebView2-Preview-Setup-3.1.7-windows-x64.exe' -OutFile $previous -TimeoutSec 180
+          if ((Get-FileHash -LiteralPath $previous).Hash.ToLowerInvariant() -ne '6a5668aa291092de2e06f2843d55baa4179ed706ca3bb9116a07368dfc576c8e') {
+            throw 'The previous installer differs from the distributed 3.1.7 release'
+          }
+          ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup -PreviousSetup $previous -ExpectedVersion $env:TEST_VERSION
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: verified-guest-test-setup
+          path: ${{ runner.temp }}/GuestRetryTest/download/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+  test-download:
+    needs: windows-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_SHA: ${{ needs.windows-test.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - name: Save the verified executable to an isolated download branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/verified-guest-test"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name verified-guest-test-setup --dir "$stage"
+          printf '%s  %s\n' "$EXPECTED_SHA" "$stage/$SETUP_NAME" | sha256sum -c
+          branch="codex/download-guest-test-3.1.8-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git switch --orphan "$branch"
+          cp "$stage/$SETUP_NAME" "$stage/$SETUP_NAME.sha256" .
+          git lfs install --local
+          git lfs track --filename "$SETUP_NAME"
+          git add .gitattributes "$SETUP_NAME" "$SETUP_NAME.sha256"
+          git show ":$SETUP_NAME" | grep -Fx "oid sha256:$EXPECTED_SHA"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Stage the verified Windows guest retry test package'
+          git push origin "HEAD:refs/heads/$branch"
+          url="https://media.githubusercontent.com/media/$GITHUB_REPOSITORY/$(git rev-parse HEAD)/$SETUP_NAME"
+          curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 3 --max-time 60 "$url" -o "$stage/downloaded.exe"
+          printf '%s  %s\n' "$EXPECTED_SHA" "$stage/downloaded.exe" | sha256sum -c
+          printf 'GUEST_TEST_DOWNLOAD %s\n' "$url"
+          printf '[Windows 3.1.8 guest retry test](%s)\n\nSHA-256 `%s`\n' "$url" "$EXPECTED_SHA" >> "$GITHUB_STEP_SUMMARY"
