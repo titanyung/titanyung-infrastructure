@@ -18,7 +18,7 @@ jobs:
           $files = @{
             'PreviewWindow.cs' = '2ff015c171ffaf92000dd23a2b08bdd653fce4cdb4589fedebb5de8174703195'
             'NavigationChrome.cs' = '51942ef0ec2030b702155ba9b5fc03c68161edb96cb313656370c3935c55f229'
-            'SmokeTest.cs' = '455daa76ec14b821e299830a73cabcd51b2151e32123b41f08a4bf1467f8da50'
+            'SmokeTest.cs' = 'a8edd5d0976a50c11cfbe9067f479ab5d87df0d04128761e955694c543d954d2'
           }
           $source = 'release/task-desktop/webview2-preview/app'
           foreach ($entry in $files.GetEnumerator()) {

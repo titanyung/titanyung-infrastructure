@@ -80,9 +80,11 @@ internal sealed class SmokeTest : IDisposable
     public string DashboardAddress => _fixture.Address("localhost", "/dashboard");
     public string TelevisionAddress => _fixture.Address("localhost", "/live");
     private string JadeErrorAddress => _fixture.Address("localhost", "/live/player-error");
+    private string GuestRedirectAddress => _fixture.Address("localhost", "/live/redirect");
 
     public bool IsTelevisionAddress(string address) =>
-        IsJadePlaybackAddress(address) || address == _fixture.Address("localhost", "/live/next");
+        IsJadePlaybackAddress(address) || address == GuestRedirectAddress ||
+        address == _fixture.Address("localhost", "/live/next");
 
     public bool IsJadePlaybackAddress(string address) =>
         address == TelevisionAddress || address == JadeErrorAddress;
@@ -289,6 +291,7 @@ internal sealed class SmokeTest : IDisposable
         while (!retry.Visible)
             await Task.Delay(100, cancellation);
 
+        Report.Stage = "jade-guest-window";
         retry.PerformClick();
         var guestWindow = await WaitForWindowAsync(() => televisionWindow.LastOpenedWindow, cancellation);
         var guest = await WaitForDocumentAsync(guestWindow, TelevisionAddress, "main-video", cancellation);
@@ -298,11 +301,13 @@ internal sealed class SmokeTest : IDisposable
             tv.Source != JadeErrorAddress || guest.Profile.ProfileName == tv.Profile.ProfileName)
             throw new InvalidOperationException("Guest retry did not preserve the original player in its own profile.");
 
+        Report.Stage = "jade-guest-cookies";
         var guestCookies = await guest.CookieManager.GetCookiesAsync(TelevisionAddress).WaitAsync(cancellation);
         var normalCookies = await tv.CookieManager.GetCookiesAsync(TelevisionAddress).WaitAsync(cancellation);
         if (guestCookies.Any(cookie => cookie.Name == cookieName) || !normalCookies.Any(cookie => cookie.Name == cookieName))
             throw new InvalidOperationException("Guest retry did not isolate existing television cookies.");
 
+        Report.Stage = "jade-guest-popup";
         await EvaluateWithGestureAsync(guest, $"window.open({JsonSerializer.Serialize(nextPage)}, '_blank')", cancellation);
         var guestPopup = await WaitForWindowAsync(() => guestWindow.LastOpenedWindow, cancellation);
         var guestPopupCore = await WaitForDocumentAsync(guestPopup, nextPage, "next-video", cancellation);
@@ -310,11 +315,27 @@ internal sealed class SmokeTest : IDisposable
             throw new InvalidOperationException("A new guest television window left the guest profile.");
         guestPopup.Close();
 
-        await guest.ExecuteScriptAsync($"location.assign({JsonSerializer.Serialize(DashboardAddress)})").WaitAsync(cancellation);
-        await Task.Delay(400, cancellation);
-        if (guest.Source != TelevisionAddress || guestWindow.LastOpenedWindow is not null || workbenchWindow.BrowserWindowCount != 4)
+        Report.Stage = "jade-guest-blocks-external-redirect";
+        var redirected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void RecordRedirect(object? sender, CoreWebView2NavigationStartingEventArgs args)
+        {
+            if (args.IsRedirected && args.Uri == DashboardAddress && args.Cancel)
+                redirected.TrySetResult();
+        }
+        guest.NavigationStarting += RecordRedirect;
+        try
+        {
+            guest.Navigate(GuestRedirectAddress);
+            await redirected.Task.WaitAsync(cancellation);
+        }
+        finally
+        {
+            guest.NavigationStarting -= RecordRedirect;
+        }
+        if (guestWindow.LastOpenedWindow is not null || workbenchWindow.BrowserWindowCount != 4)
             throw new InvalidOperationException("Automatic external navigation silently opened the regular profile.");
 
+        Report.Stage = "jade-guest-explicit-external-link";
         await EvaluateWithGestureAsync(guest, $"window.open({JsonSerializer.Serialize(DashboardAddress)}, '_blank')", cancellation);
         var ordinaryPopup = await WaitForWindowAsync(() => guestWindow.LastOpenedWindow, cancellation);
         var ordinaryCore = await WaitForDocumentAsync(ordinaryPopup, DashboardAddress, "dashboard-view", cancellation);
@@ -322,6 +343,7 @@ internal sealed class SmokeTest : IDisposable
             throw new InvalidOperationException("An explicit external link did not leave the guest profile.");
         ordinaryPopup.Close();
 
+        Report.Stage = "jade-guest-retry-visibility";
         guest.Navigate(JadeErrorAddress);
         await WaitForDocumentAsync(guestWindow, JadeErrorAddress, "player-error", cancellation);
         tv.Navigate(nextPage);
@@ -562,6 +584,11 @@ internal sealed class SmokeTest : IDisposable
                         case "/live/player-error":
                             status = "200 OK";
                             body = "<h1 id='player-error'>TVB 翡翠台</h1><p>MP02-0005_edge159.0.0.0_W2026_BLOCKS_TRACKERS-googletag</p>";
+                            break;
+                        case "/live/redirect":
+                            status = "302 Found";
+                            extra = $"Location: {Address("localhost", "/dashboard")}\r\n";
+                            body = "";
                             break;
                         case "/live/next":
                             status = "200 OK";
