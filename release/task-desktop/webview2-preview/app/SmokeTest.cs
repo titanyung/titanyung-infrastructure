@@ -36,6 +36,7 @@ internal sealed class SmokeChecks
     public bool TelevisionFromDashboard { get; set; }
     public bool JadeAddressFromDashboard { get; set; }
     public bool TelevisionTrackingProfileIsolated { get; set; }
+    public bool JadeGuestRetryIsolated { get; set; }
     public bool BrandingRestored { get; set; }
     public bool WorkbenchWindowPreserved { get; set; }
     public bool NarrowChromeFits { get; set; }
@@ -78,9 +79,13 @@ internal sealed class SmokeTest : IDisposable
     public string WorkbenchAddress => _fixture.Address("127.0.0.1", "/workbench");
     public string DashboardAddress => _fixture.Address("localhost", "/dashboard");
     public string TelevisionAddress => _fixture.Address("localhost", "/live");
+    private string JadeErrorAddress => _fixture.Address("localhost", "/live/player-error");
 
     public bool IsTelevisionAddress(string address) =>
-        address == TelevisionAddress || address == _fixture.Address("localhost", "/live/next");
+        IsJadePlaybackAddress(address) || address == _fixture.Address("localhost", "/live/next");
+
+    public bool IsJadePlaybackAddress(string address) =>
+        address == TelevisionAddress || address == JadeErrorAddress;
 
     public bool IsFixtureUri(Uri uri) =>
         uri.Scheme == Uri.UriSchemeHttps && uri.Port == _fixture.Port &&
@@ -132,17 +137,25 @@ internal sealed class SmokeTest : IDisposable
     {
         const string dashboard = "https://nav.titanyung.top/";
         const string homepage = "https://www.mytvsuper.com/tc/home/";
-        const string jade = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+        const string jade = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
         if (PreviewWindow.DashboardJadeAddress(dashboard, homepage) != jade ||
             PreviewWindow.DashboardJadeAddress("https://task.titanyung.top/", "https://www.mytvsuper.com/") != jade ||
             PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com/tc/live/81/翡翠台/") != jade ||
             PreviewWindow.DashboardJadeAddress(dashboard, jade) != jade ||
+            PreviewWindow.DashboardJadeAddress(dashboard, "https://mytvsuper.com/tc/live/81/翡翠台/") != jade ||
             PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com/tc/live/82/") is not null ||
             PreviewWindow.DashboardJadeAddress(dashboard, homepage + "?next=account") is not null ||
             PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com.example.invalid/tc/home/") is not null ||
             PreviewWindow.DashboardJadeAddress("https://nav.titanyung.top.example.invalid/", homepage) is not null ||
             PreviewWindow.DashboardJadeAddress(jade, homepage) is not null)
             throw new InvalidOperationException("The dashboard Jade URL changed an unrelated navigation or missed the live channel.");
+
+        if (!PreviewWindow.IsJadeLiveAddress(jade) ||
+            !PreviewWindow.IsJadeLiveAddress("https://mytvsuper.com/en/live/81/") ||
+            PreviewWindow.IsJadeLiveAddress("https://www.mytvsuper.com/tc/live/810/") ||
+            PreviewWindow.IsJadeLiveAddress("https://mytvsuper.com.example.invalid/tc/live/81/") ||
+            PreviewWindow.IsJadeLiveAddress("https://www.mytvsuper.com:8443/tc/live/81/"))
+            throw new InvalidOperationException("The playback retry must stay scoped to the official Jade live page.");
 
         Report.Checks.JadeAddressFromDashboard = true;
     }
@@ -248,11 +261,76 @@ internal sealed class SmokeTest : IDisposable
         Report.Stage = "window-layout";
         await VerifyLayoutAsync(window, televisionWindow, cancellation);
         Report.Checks.NarrowChromeFits = true;
+
+        Report.Stage = "jade-guest-retry";
+        await VerifyJadeGuestRetryAsync(window, televisionWindow, nextPage, cancellation);
+        Report.Checks.JadeGuestRetryIsolated = true;
+
         televisionWindow.Close();
         dashboardWindow.Close();
 
         Report.Stage = "complete";
         Report.Passed = true;
+    }
+
+    private async Task VerifyJadeGuestRetryAsync(
+        PreviewWindow workbenchWindow, PreviewWindow televisionWindow, string nextPage, CancellationToken cancellation)
+    {
+        var tv = TaskCore(televisionWindow);
+        var retry = (Button)televisionWindow.Controls.Find("JadeGuestRetry", true).Single();
+        if (retry.Visible)
+            throw new InvalidOperationException("The guest retry appeared during a healthy television navigation.");
+
+        const string cookieName = "task-fixture-tv";
+        var normalCookie = tv.CookieManager.CreateCookie(cookieName, "regular", "localhost", "/");
+        tv.CookieManager.AddOrUpdateCookie(normalCookie);
+        tv.Navigate(JadeErrorAddress);
+        await WaitForDocumentAsync(televisionWindow, JadeErrorAddress, "player-error", cancellation);
+        while (!retry.Visible)
+            await Task.Delay(100, cancellation);
+
+        retry.PerformClick();
+        var guestWindow = await WaitForWindowAsync(() => televisionWindow.LastOpenedWindow, cancellation);
+        var guest = await WaitForDocumentAsync(guestWindow, TelevisionAddress, "main-video", cancellation);
+        if (guestWindow == televisionWindow || workbenchWindow.BrowserWindowCount != 4 ||
+            !guest.Profile.IsInPrivateModeEnabled || tv.Profile.IsInPrivateModeEnabled ||
+            TaskCore(workbenchWindow).Profile.IsInPrivateModeEnabled ||
+            tv.Source != JadeErrorAddress || guest.Profile.ProfileName == tv.Profile.ProfileName)
+            throw new InvalidOperationException("Guest retry did not preserve the original player in its own profile.");
+
+        var guestCookies = await guest.CookieManager.GetCookiesAsync(TelevisionAddress).WaitAsync(cancellation);
+        var normalCookies = await tv.CookieManager.GetCookiesAsync(TelevisionAddress).WaitAsync(cancellation);
+        if (guestCookies.Any(cookie => cookie.Name == cookieName) || !normalCookies.Any(cookie => cookie.Name == cookieName))
+            throw new InvalidOperationException("Guest retry did not isolate existing television cookies.");
+
+        await EvaluateWithGestureAsync(guest, $"window.open({JsonSerializer.Serialize(nextPage)}, '_blank')", cancellation);
+        var guestPopup = await WaitForWindowAsync(() => guestWindow.LastOpenedWindow, cancellation);
+        var guestPopupCore = await WaitForDocumentAsync(guestPopup, nextPage, "next-video", cancellation);
+        if (!guestPopupCore.Profile.IsInPrivateModeEnabled || guestPopupCore.Profile.ProfileName != guest.Profile.ProfileName)
+            throw new InvalidOperationException("A new guest television window left the guest profile.");
+        guestPopup.Close();
+
+        await guest.ExecuteScriptAsync($"location.assign({JsonSerializer.Serialize(DashboardAddress)})").WaitAsync(cancellation);
+        await Task.Delay(400, cancellation);
+        if (guest.Source != TelevisionAddress || guestWindow.LastOpenedWindow is not null || workbenchWindow.BrowserWindowCount != 4)
+            throw new InvalidOperationException("Automatic external navigation silently opened the regular profile.");
+
+        await EvaluateWithGestureAsync(guest, $"window.open({JsonSerializer.Serialize(DashboardAddress)}, '_blank')", cancellation);
+        var ordinaryPopup = await WaitForWindowAsync(() => guestWindow.LastOpenedWindow, cancellation);
+        var ordinaryCore = await WaitForDocumentAsync(ordinaryPopup, DashboardAddress, "dashboard-view", cancellation);
+        if (ordinaryCore.Profile.IsInPrivateModeEnabled || ordinaryCore.Profile.ProfileName != TaskCore(workbenchWindow).Profile.ProfileName)
+            throw new InvalidOperationException("An explicit external link did not leave the guest profile.");
+        ordinaryPopup.Close();
+
+        guest.Navigate(JadeErrorAddress);
+        await WaitForDocumentAsync(guestWindow, JadeErrorAddress, "player-error", cancellation);
+        tv.Navigate(nextPage);
+        await WaitForDocumentAsync(televisionWindow, nextPage, "next-video", cancellation);
+        await Task.Delay(1400, cancellation);
+        var guestRetry = (Button)guestWindow.Controls.Find("JadeGuestRetry", true).Single();
+        if (guestRetry.Visible || retry.Visible)
+            throw new InvalidOperationException("The guest retry leaked into a guest window or a non-Jade page.");
+        guestWindow.Close();
     }
 
     private static CoreWebView2 TaskCore(PreviewWindow window) =>
@@ -481,9 +559,13 @@ internal sealed class SmokeTest : IDisposable
                             status = "200 OK";
                             body = "<h1 id='main-video'>TVB 翡翠台</h1><a id='next' href='/live/next'>验证站内返回</a>";
                             break;
+                        case "/live/player-error":
+                            status = "200 OK";
+                            body = "<h1 id='player-error'>TVB 翡翠台</h1><p>MP02-0005_edge159.0.0.0_W2026_BLOCKS_TRACKERS-googletag</p>";
+                            break;
                         case "/live/next":
                             status = "200 OK";
-                            body = "<h1 id='next-video'>站内页面</h1>";
+                            body = "<h1 id='next-video'>站内页面</h1><p>MP02-0005_edge159.0.0.0_W2026_BLOCKS_TRACKERS-googletag</p>";
                             break;
                         default:
                             status = "404 Not Found";

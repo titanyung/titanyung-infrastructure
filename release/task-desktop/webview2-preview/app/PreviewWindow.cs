@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -6,18 +7,19 @@ namespace Titanyung.WebView2Preview;
 internal sealed class PreviewWindow : Form
 {
     private const string Workbench = "https://task.titanyung.top/";
-    private const string JadeLive = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+    private const string JadeLive = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
     private const string MyTvProfile = "MyTvSuper";
     private readonly PreviewWindow _workspace;
     private readonly SmokeTest? _smoke;
     private readonly string _defaultPageTitle;
-    private readonly bool _usesMyTvProfile;
+    private readonly BrowserProfile _profile;
     private readonly WebView2 _view;
     private readonly Panel _contentHost;
     private readonly NavigationChrome _chrome;
     private readonly List<PreviewWindow> _secondaryWindows = [];
     private CoreWebView2Environment? _environment;
     private PreviewWindow? _lastOpenedWindow;
+    private CancellationTokenSource? _jadePlaybackWatch;
     private string _status = "正在初始化 WebView2…";
     private ulong _navigationId;
     private bool _ready;
@@ -29,12 +31,14 @@ internal sealed class PreviewWindow : Form
         Shown += async (_, _) => await StartAsync();
     }
 
-    private PreviewWindow(PreviewWindow? workspace, SmokeTest? smoke, string pageTitle, bool usesMyTvProfile = false)
+    private enum BrowserProfile { Default, MyTv, MyTvGuest }
+
+    private PreviewWindow(PreviewWindow? workspace, SmokeTest? smoke, string pageTitle, BrowserProfile profile = BrowserProfile.Default)
     {
         _workspace = workspace ?? this;
         _smoke = smoke;
         _defaultPageTitle = pageTitle;
-        _usesMyTvProfile = usesMyTvProfile;
+        _profile = profile;
         Text = IsWorkspace ? PreviewTheme.AppName : $"{pageTitle} · {PreviewTheme.AppName}";
         Icon = PreviewTheme.WindowIcon;
         Name = IsWorkspace ? "TaskWorkbenchWindow" : "TaskBrowserWindow";
@@ -57,7 +61,7 @@ internal sealed class PreviewWindow : Form
             BackColor = PreviewTheme.Window
         };
         _contentHost.Controls.Add(_view);
-        _chrome = new NavigationChrome(GoBack, GoForward, Reload);
+        _chrome = new NavigationChrome(GoBack, GoForward, Reload, OpenJadeGuestAsync);
         Controls.Add(_contentHost);
         Controls.Add(_chrome);
         UpdateChrome();
@@ -103,6 +107,7 @@ internal sealed class PreviewWindow : Form
         }
 
         _closing = true;
+        StopJadePlaybackWatch();
         if (IsWorkspace)
         {
             foreach (var window in _secondaryWindows.ToArray())
@@ -178,10 +183,12 @@ internal sealed class PreviewWindow : Form
     {
         _environment = environment;
         CoreWebView2ControllerOptions? options = null;
-        if (_usesMyTvProfile)
+        if (_profile != BrowserProfile.Default)
         {
             options = environment.CreateCoreWebView2ControllerOptions();
-            options.ProfileName = MyTvProfile;
+            var guest = _profile == BrowserProfile.MyTvGuest;
+            options.ProfileName = guest ? MyTvProfile + "Guest" : MyTvProfile;
+            options.IsInPrivateModeEnabled = guest;
         }
         await _view.EnsureCoreWebView2Async(environment, options);
         if (_closing || IsDisposed)
@@ -189,7 +196,7 @@ internal sealed class PreviewWindow : Form
 
         var core = CurrentCore!;
         // The Basic level lets the player use the Google tag's storage in this profile.
-        if (_usesMyTvProfile)
+        if (_profile != BrowserProfile.Default)
             core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Basic;
         ConfigureBrowser(core);
         _ready = true;
@@ -209,14 +216,20 @@ internal sealed class PreviewWindow : Form
                 return;
             }
             var jade = args.IsUserInitiated && !args.IsRedirected ? DashboardJadeAddress(core.Source, args.Uri) : null;
-            var useMyTvProfile = UsesMyTvProfile(args.Uri);
-            if (jade is not null || useMyTvProfile != _usesMyTvProfile)
+            var profile = ProfileForNavigation(args.Uri);
+            if (jade is not null || profile != _profile)
             {
                 args.Cancel = true;
+                if (_profile == BrowserProfile.MyTvGuest && (args.IsRedirected || !args.IsUserInitiated))
+                {
+                    SetStatus("站外跳转已停止。");
+                    return;
+                }
                 var destination = jade ?? args.Uri;
-                _ = OpenSecondaryWindowAsync(popup => popup.Navigate(destination), useMyTvProfile);
+                _ = OpenSecondaryWindowAsync(popup => popup.Navigate(destination), profile);
                 return;
             }
+            StopJadePlaybackWatch();
             _navigationId = args.NavigationId;
             SetStatus("正在加载…");
         };
@@ -226,7 +239,12 @@ internal sealed class PreviewWindow : Form
                 args.Cancel = true;
         };
         core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
-        core.SourceChanged += (_, _) => UpdateChrome();
+        core.SourceChanged += (_, args) =>
+        {
+            UpdateChrome();
+            if (!args.IsNewDocument)
+                WatchJadePlayback(core);
+        };
         core.HistoryChanged += (_, _) => UpdateChrome();
         core.NavigationCompleted += (_, args) =>
         {
@@ -235,6 +253,8 @@ internal sealed class PreviewWindow : Form
             SetStatus(args.IsSuccess || args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled
                 ? ""
                 : "网页加载失败，可刷新重试。");
+            if (args.IsSuccess)
+                WatchJadePlayback(core);
         };
         core.DocumentTitleChanged += (_, _) => UpdateChrome();
         core.NewWindowRequested += (_, args) => OpenPopupAsync(args);
@@ -258,15 +278,83 @@ internal sealed class PreviewWindow : Form
         address == "about:blank" ||
         (TryWebAddress(address, out var uri) && (_smoke is null || _smoke.IsFixtureUri(uri!)));
 
-    private bool UsesMyTvProfile(string address)
+    private BrowserProfile ProfileForNavigation(string address)
     {
         if (address == "about:blank")
-            return _usesMyTvProfile;
-        if (_smoke is not null)
-            return _smoke.IsTelevisionAddress(address);
-        return Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+            return _profile;
+        var isMyTv = _smoke?.IsTelevisionAddress(address) ??
+            (Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
             uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
-            (uri.Host == "mytvsuper.com" || uri.Host.EndsWith(".mytvsuper.com", StringComparison.Ordinal));
+            (uri.Host == "mytvsuper.com" || uri.Host.EndsWith(".mytvsuper.com", StringComparison.Ordinal)));
+        if (!isMyTv)
+            return BrowserProfile.Default;
+        return _profile == BrowserProfile.MyTvGuest ? BrowserProfile.MyTvGuest : BrowserProfile.MyTv;
+    }
+
+    internal static bool IsJadeLiveAddress(string address)
+    {
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+            uri.Host is not ("mytvsuper.com" or "www.mytvsuper.com"))
+            return false;
+
+        return uri.AbsolutePath.Split('/') is ["", "tc" or "sc" or "en", "live", "81", ..];
+    }
+
+    private bool IsJadePlayback(string address) =>
+        _smoke?.IsJadePlaybackAddress(address) ?? IsJadeLiveAddress(address);
+
+    private void StopJadePlaybackWatch()
+    {
+        _jadePlaybackWatch?.Cancel();
+        _jadePlaybackWatch = null;
+        _chrome.SetJadeGuestRetryVisible(false);
+    }
+
+    private void WatchJadePlayback(CoreWebView2 core)
+    {
+        StopJadePlaybackWatch();
+        if (_closing || _profile != BrowserProfile.MyTv || !IsJadePlayback(core.Source))
+            return;
+
+        var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        _jadePlaybackWatch = timeout;
+        _ = CheckForJadeTrackerErrorAsync(core, core.Source, timeout);
+    }
+
+    private async Task CheckForJadeTrackerErrorAsync(CoreWebView2 core, string source, CancellationTokenSource timeout)
+    {
+        try
+        {
+            var wasBlocked = false;
+            // The player can report this error after the page has finished loading.
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), timeout.Token);
+                var blocked = await core.ExecuteScriptAsync(
+                    "document.body?.innerText.includes('BLOCKS_TRACKERS-googletag') === true").WaitAsync(timeout.Token) == "true";
+                if (_closing || timeout.IsCancellationRequested || core.Source != source)
+                    return;
+                if (blocked != wasBlocked)
+                    _chrome.SetJadeGuestRetryVisible(blocked);
+                wasBlocked = blocked;
+            }
+        }
+        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or COMException) { }
+        finally
+        {
+            if (ReferenceEquals(_jadePlaybackWatch, timeout))
+                _jadePlaybackWatch = null;
+            timeout.Dispose();
+        }
+    }
+
+    private Task OpenJadeGuestAsync()
+    {
+        if (_profile != BrowserProfile.MyTv || CurrentCore is not { } core || !IsJadePlayback(core.Source))
+            return Task.CompletedTask;
+        var destination = _smoke?.TelevisionAddress ?? JadeLive;
+        return OpenSecondaryWindowAsync(guest => guest.Navigate(destination), BrowserProfile.MyTvGuest);
     }
 
     internal static string? DashboardJadeAddress(string source, string address)
@@ -291,18 +379,20 @@ internal sealed class PreviewWindow : Form
             return;
 
         var destination = DashboardJadeAddress(CurrentCore?.Source ?? "", args.Uri) ?? args.Uri;
-        var useMyTvProfile = UsesMyTvProfile(destination);
+        var profile = ProfileForNavigation(destination);
+        if (_profile == BrowserProfile.MyTvGuest && profile != _profile && !args.IsUserInitiated)
+            return;
         var deferral = args.GetDeferral();
         try
         {
             await OpenSecondaryWindowAsync(core =>
             {
                 // WebView2 requires NewWindow to share the opener's profile.
-                if (destination == args.Uri && useMyTvProfile == _usesMyTvProfile)
+                if (destination == args.Uri && profile == _profile)
                     args.NewWindow = core;
                 else
                     core.Navigate(destination);
-            }, useMyTvProfile);
+            }, profile);
         }
         finally
         {
@@ -310,7 +400,7 @@ internal sealed class PreviewWindow : Form
         }
     }
 
-    private async Task OpenSecondaryWindowAsync(Action<CoreWebView2> navigate, bool useMyTvProfile)
+    private async Task OpenSecondaryWindowAsync(Action<CoreWebView2> navigate, BrowserProfile profile)
     {
         var environment = _environment;
         if (environment is null || _closing || _workspace._closing)
@@ -319,7 +409,7 @@ internal sealed class PreviewWindow : Form
         PreviewWindow? popup = null;
         try
         {
-            popup = ShowSecondaryWindow("网页", useMyTvProfile);
+            popup = ShowSecondaryWindow("网页", profile);
             var core = await popup.InitializeBrowserAsync(environment);
             if (_closing || _workspace._closing)
                 return;
@@ -387,9 +477,9 @@ internal sealed class PreviewWindow : Form
             _workspace.BringForward();
     }
 
-    private PreviewWindow ShowSecondaryWindow(string title, bool useMyTvProfile = false)
+    private PreviewWindow ShowSecondaryWindow(string title, BrowserProfile profile)
     {
-        var window = new PreviewWindow(_workspace, _smoke, title, useMyTvProfile);
+        var window = new PreviewWindow(_workspace, _smoke, title, profile);
         var area = Screen.FromControl(this).WorkingArea;
         // Offset the new native window so the opener remains easy to select.
         window.StartPosition = FormStartPosition.Manual;
@@ -477,7 +567,10 @@ internal sealed class PreviewWindow : Form
         var origin = core is not null && TryWebAddress(core.Source, out var uri)
             ? $"{uri!.Scheme}://{DisplayHost(uri)}"
             : "";
-        _chrome.SetPage(title, origin, _status);
+        var status = _profile == BrowserProfile.MyTvGuest
+            ? string.IsNullOrEmpty(_status) ? "访客模式" : "访客模式  ·  " + _status
+            : _status;
+        _chrome.SetPage(title, origin, status);
         Text = IsWorkspace ? PreviewTheme.AppName : $"{title} · {PreviewTheme.AppName}";
     }
 
