@@ -1,0 +1,27 @@
+name: Compare desktop and embedded Edge 160 on the official TVB route
+on:
+  push:
+    branches: [codex/lab-tvb-edge160-paired-20261210]
+permissions:
+  contents: read
+jobs:
+  edge160:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: paired
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Build the opt-in preview runtime probe on disposable Windows
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'tvb-edge160-paired'
+          dotnet publish TaskTvbClientDiagnostics.csproj -c Release -r win-x64 --self-contained true -o $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm install --no-package-lock --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.58.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compare the official signed Edge 160 build in both launch modes
+        run: ./run.ps1
