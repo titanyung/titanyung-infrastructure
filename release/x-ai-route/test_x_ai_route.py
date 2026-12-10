@@ -25,6 +25,8 @@ new_topology.PLAN_YOUTUBE_SUFFIXES = ('youtube.com', 'youtu.be')
 new_topology.UDP_FALLBACK_GUARD = 'NETWORK,UDP,REJECT'
 new_topology.PLAN_ROUTE_NAMES = {key: key for key in client_policy.SITES}
 X_SUFFIXES = ('x.com', 'twitter.com', 'twimg.com', 't.co')
+TVB_AD_SCRIPT_HOSTS = ('prebid-js-prd-cvcf4dpepa-an.a.run.app',
+                       'ads-js-prd-cvcf4dpepa-an.a.run.app')
 
 
 class XAiRouteTests(unittest.TestCase):
@@ -113,6 +115,57 @@ class XAiRouteTests(unittest.TestCase):
                     groups = {row['name']: row for row in rendered['proxy-groups']}
                     self.assertEqual(groups[client_v4.GROUP_IDS['all']]['default-selected'],
                                      client_v4.ROUTE_LABELS['dmit'])
+
+
+class TvbAdRouteTests(unittest.TestCase):
+    def test_server_matches_only_exact_tvb_ad_hosts_before_broad_rules(self):
+        contract = client_fixture.routing_contract()
+        incoming = [{'tag': 'dmit-direct-stage', 'users': []}, {'tag': 'dmit-hk', 'users': []}]
+        rules = server._rules(contract, incoming, {'direct', 'hk', 'bytevirt-hk'}, [])
+        resolve = next(i for i, rule in enumerate(rules) if rule['action'] == 'resolve')
+        private = next(i for i, rule in enumerate(rules) if rule.get('ip_is_private'))
+        test_user = max(i for i, rule in enumerate(rules) if rule.get('auth_user'))
+        broad = next(i for i, rule in enumerate(rules)
+                     if 'server-cn-domain' in rule.get('rule_set', []))
+        google = next(i for i, rule in enumerate(rules)
+                      if 'server-google' in rule.get('rule_set', []))
+        tvb_routes = [(i, rule) for i, rule in enumerate(rules)
+                      if rule.get('outbound') == 'business-mytvsuper']
+        self.assertEqual([rule.get('domain') for _, rule in tvb_routes],
+                         [list(TVB_AD_SCRIPT_HOSTS), None])
+        self.assertEqual([rule.get('domain_suffix') for _, rule in tvb_routes],
+                         [None, contract['mytvsuper_domains']])
+        exact = tvb_routes[0][0]
+        self.assertLess(max(private, test_user), exact)
+        self.assertLess(exact, min(broad, google))
+
+        for host in TVB_AD_SCRIPT_HOSTS:
+            with self.subTest(host=host):
+                correction = next(i for i, rule in enumerate(rules)
+                                  if rule['action'] == 'route-options'
+                                  and rule.get('domain') == [host]
+                                  and rule.get('override_address') == host)
+                self.assertLess(correction, resolve)
+
+    def test_client_preserves_exact_ads_rules_in_ordinary_projection(self):
+        tvb = client_v4.GROUP_IDS['mytv']
+        ads_rules = ['DOMAIN,' + host + ',' + tvb for host in TVB_AD_SCRIPT_HOSTS]
+        with patch.dict(sys.modules, {'new_topology': new_topology}):
+            for kind in ('desktop', 'mobile', 'router'):
+                for test_mode in (False, True):
+                    with self.subTest(kind=kind, test_mode=test_mode):
+                        profile, inputs = client_fixture.projection_inputs(kind=kind, test_mode=test_mode)
+                        profile['rules'] = client_policy.simplified_rules(profile, test_mode=test_mode)
+                        rules = client_v4.project_profile(profile, **inputs)['rules']
+                        self.assertFalse(any(rule.startswith('DOMAIN-SUFFIX,' + host + ',')
+                                             for rule in rules for host in TVB_AD_SCRIPT_HOSTS))
+                        if test_mode:
+                            self.assertTrue(all(rule not in rules for rule in ads_rules))
+                        else:
+                            guard = rules.index('IP-CIDR,10.0.0.0/8,DIRECT,no-resolve')
+                            google = rules.index('GEOSITE,google,' + client_v4.GROUP_IDS['ai'])
+                            self.assertTrue(all(guard < rules.index(rule) < google for rule in ads_rules))
+                            self.assertIn('DOMAIN-SUFFIX,tv.fixture.invalid,' + tvb, rules)
 
 
 if __name__ == '__main__':

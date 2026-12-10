@@ -45,6 +45,11 @@ TEST_NOTICE=('测试订阅','按所选的','链路转发')
 HEALTH_URL='https://chatgpt.com/robots.txt'
 AIRPORT_PREFIX='paoluz · '
 BUILTINS={'DIRECT','REJECT','REJECT-DROP','PASS'}
+# These dedicated myTV SUPER scripts otherwise match the Google Cloud Run rule.
+TVB_AD_SCRIPT_HOSTS=(
+    'prebid-js-prd-cvcf4dpepa-an.a.run.app',
+    'ads-js-prd-cvcf4dpepa-an.a.run.app',
+)
 DNS_TARGETS={'DNS-Overseas':'other','DNS-GoogleAI':'ai','DNS-PlanHK':'hk','DNS-PlanTVB':'mytv'}
 ENDPOINT_KEYS={'server','port','sni','fingerprint','skip-cert-verify','client-fingerprint','alpn'}
 DMIT_BOUND=('dmit','dmit_bytevirt_hk','dmit_bytevirt_tw','dmit_lazycat_hkt','dmit_uzuma_hkt')
@@ -294,6 +299,7 @@ def project_profile(profile,*,settings,routing_contract,airport_cache,sites,as_o
  business=[];tests=[]
  if not test:
   tests=['DOMAIN-SUFFIX,'+host+','+ROUTE_LABELS[key] for key in active for host in sites[key]['domains']]
+  business.extend('DOMAIN,'+host+','+GROUP_IDS['mytv'] for host in TVB_AD_SCRIPT_HOSTS)
   for key,scope in (('mytv','mytvsuper_domains'),('hk','hk_domains')):
    business.extend('DOMAIN-SUFFIX,'+host+','+GROUP_IDS[key] for host in contract[scope])
   for provider,hosts in contract['vps_domains'].items():

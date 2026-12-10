@@ -8,6 +8,11 @@ from domain_destination_override import build_exact_domain_overrides,EXACT_SERVI
 NEW_POLICY_ID='dmit-domain-routing-20261109-v2'
 _require=old._require
 SELECTOR_PREFIX='business-'
+# These dedicated myTV SUPER scripts otherwise match the Google Cloud Run rule.
+TVB_AD_SCRIPT_HOSTS=(
+    'prebid-js-prd-cvcf4dpepa-an.a.run.app',
+    'ads-js-prd-cvcf4dpepa-an.a.run.app',
+)
 X_SUFFIXES=('x.com','twitter.com','twimg.com','t.co')
 # Complete hosts documented by X; only these get IP-destination correction.
 X_EXACT_DOMAINS=('x.com','www.x.com','twitter.com','www.twitter.com',
@@ -99,7 +104,7 @@ def _rules(contract,incoming,physical,service_ip_routes):
     add({'network':['tcp']},action='sniff',sniffer=['tls','http','bittorrent'],timeout='1s')
     add({'protocol':['bittorrent']},'violation-bt-quarantine')
     add({'protocol':['bittorrent']},action='reject');add({'network':['udp']},action='reject')
-    exact=list(dict.fromkeys((*EXACT_SERVICE_DOMAINS,*X_EXACT_DOMAINS,*(OWNED_WEB_DOMAINS if websites else ()),*contract['mytvsuper_domains'],*contract['hk_domains'],
+    exact=list(dict.fromkeys((*EXACT_SERVICE_DOMAINS,*X_EXACT_DOMAINS,*(OWNED_WEB_DOMAINS if websites else ()),*TVB_AD_SCRIPT_HOSTS,*contract['mytvsuper_domains'],*contract['hk_domains'],
         *(h for row in tests for h in row['domains']),*(h for name in sorted(contract['vps_domains']) for h in contract['vps_domains'][name]))))
     rules.extend(build_exact_domain_overrides(inbounds=tags,domains=exact))
     # Resolution always precedes the private/management guards and test-user
@@ -142,6 +147,7 @@ def _rules(contract,incoming,physical,service_ip_routes):
             else:add({'inbound':[tag],'domain_suffix':hosts},action='reject')
     cn=SELECTOR_PREFIX+'china'
     add({'domain_suffix':list(WECHAT_SUFFIXES)+contract['remote_domains']},cn)
+    add({'domain':list(TVB_AD_SCRIPT_HOSTS)},SELECTOR_PREFIX+'mytvsuper')
     add({'rule_set':['server-cn-domain','server-cn-ip']},cn)
     add({'domain_suffix':contract['mytvsuper_domains']},SELECTOR_PREFIX+'mytvsuper')
     add({'domain_suffix':contract['hk_domains']},SELECTOR_PREFIX+'hk-other')
