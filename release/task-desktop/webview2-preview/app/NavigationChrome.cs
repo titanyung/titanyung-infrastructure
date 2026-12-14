@@ -4,50 +4,81 @@ namespace Titanyung.WebView2Preview;
 
 internal sealed class NavigationChrome : Panel
 {
-    private readonly ChromeButton _back = new("BackButton", "返回", ChromeGlyph.Back);
-    private readonly ChromeButton _forward = new("ForwardButton", "前进", ChromeGlyph.Forward);
-    private readonly ChromeButton _reload = new("ReloadButton", "刷新", ChromeGlyph.Reload);
-    private readonly Label _title = new()
-    {
-        Name = "PageTitle",
-        AutoEllipsis = true,
-        UseMnemonic = false,
-        TextAlign = ContentAlignment.MiddleLeft
-    };
-    private readonly Label _details = new()
-    {
-        Name = "SiteAndStatus",
-        AutoEllipsis = true,
-        UseMnemonic = false,
-        TextAlign = ContentAlignment.MiddleLeft
-    };
-    private readonly Font _titleFont = PreviewTheme.CreateFont(10.25f, FontStyle.Bold);
-    private readonly Font _detailsFont = PreviewTheme.CreateFont(8.5f);
-    private readonly ToolTip _toolTip = new();
+    private const int RowHeight = 52;
+    private const int NoticeHeight = 28;
 
-    public NavigationChrome(Action back, Action forward, Action reload)
+    private readonly ToolbarButton _back = new("BackButton", "返回", ToolbarIcon.Back);
+    private readonly ToolbarButton _forward = new("ForwardButton", "前进", ToolbarIcon.Forward);
+    private readonly ToolbarButton _reload = new("ReloadButton", "刷新", ToolbarIcon.Reload);
+    private readonly ToolbarButton _isolated = new("NewIsolatedWindow", "新建独立窗口", ToolbarIcon.Isolated)
     {
+        Text = "新建独立窗口",
+        Filled = true,
+        Enabled = false
+    };
+    private readonly ToolbarButton _guest = new("JadeGuestRetry", "用访客模式重试", ToolbarIcon.None)
+    {
+        Text = "用访客模式重试",
+        Visible = false
+    };
+    private readonly Label _notice = new()
+    {
+        Name = "NavigationNotice",
+        TextAlign = ContentAlignment.MiddleLeft,
+        UseMnemonic = false,
+        AutoEllipsis = true,
+        Visible = false
+    };
+    private readonly Font _font = PreviewTheme.CreateFont(9);
+    private readonly ToolTip _toolTip = new();
+    private readonly PageTabs _tabs;
+
+    public NavigationChrome(PageTabs tabs, Action back, Action forward, Action reload,
+        Func<Task> retryJadeInGuest, Action openIsolatedWindow)
+    {
+        _tabs = tabs;
         Name = "NavigationChrome";
         AccessibleName = "网页导航";
         AccessibleRole = AccessibleRole.ToolBar;
         Dock = DockStyle.Top;
-        Height = Pixels(54);
+        Height = Pixels(RowHeight);
         SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
 
         _back.Click += (_, _) => back();
         _forward.Click += (_, _) => forward();
         _reload.Click += (_, _) => reload();
-        _title.Font = _titleFont;
-        _details.Font = _detailsFont;
-
+        _isolated.Click += (_, _) => openIsolatedWindow();
+        _guest.Click += async (_, _) =>
+        {
+            _guest.Enabled = false;
+            try { await retryJadeInGuest(); }
+            finally
+            {
+                if (!_guest.IsDisposed)
+                    _guest.Enabled = true;
+            }
+        };
+        _notice.Font = _font;
+        _isolated.Font = _font;
+        _guest.Font = _font;
+        Controls.AddRange([_back, _forward, _reload, _tabs, _guest, _isolated, _notice]);
         _toolTip.SetToolTip(_back, "返回（Alt + ←）");
         _toolTip.SetToolTip(_forward, "前进（Alt + →）");
         _toolTip.SetToolTip(_reload, "刷新（F5）");
-        Controls.AddRange([_back, _forward, _reload, _title, _details]);
+        _toolTip.SetToolTip(_guest, "在新标签用访客模式打开翡翠台");
+        _toolTip.SetToolTip(_isolated, "新建独立窗口，使用单独的登录状态和缓存（Ctrl + Shift + N）");
         ApplyPalette();
     }
 
-    public int NavigationButtonCount => Controls.OfType<Button>().Count();
+    public int NavigationButtonCount => Controls.OfType<Button>().Count(button => button.Visible);
+
+    public void EnableIsolatedWindow() => _isolated.Enabled = true;
+
+    public void SetJadeGuestRetryVisible(bool visible)
+    {
+        _guest.Visible = visible;
+        PerformLayout();
+    }
 
     public void SetState(bool back, bool forward, bool reload)
     {
@@ -56,208 +87,228 @@ internal sealed class NavigationChrome : Panel
         _reload.Enabled = reload;
     }
 
-    public void SetPage(string title, string origin, string status)
+    public void SetNotice(string text)
     {
-        _title.Text = title;
-        _details.Text = string.IsNullOrEmpty(origin) ? status :
-            string.IsNullOrEmpty(status) ? origin : origin + "  ·  " + status;
-        _toolTip.SetToolTip(_title, title);
-        _toolTip.SetToolTip(_details, _details.Text);
-        PerformLayout();
+        if (_notice.Text == text)
+            return;
+
+        _notice.Text = text;
+        _notice.Visible = text.Length > 0;
+        _toolTip.SetToolTip(_notice, text);
+        UpdateHeight();
     }
 
     public void ApplyPalette()
     {
         BackColor = PreviewTheme.Window;
-        _title.ForeColor = PreviewTheme.Text;
-        _details.ForeColor = PreviewTheme.MutedText;
+        _notice.BackColor = PreviewTheme.Surface;
+        _notice.ForeColor = PreviewTheme.Text;
+        _tabs.ApplyPalette();
         Invalidate(invalidateChildren: true);
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
-        Height = Pixels(54);
+        UpdateHeight();
         PerformLayout();
         Invalidate(invalidateChildren: true);
     }
 
-    protected override void OnLayout(LayoutEventArgs eventArgs)
+    private void UpdateHeight() => Height = Pixels(RowHeight + (_notice.Text.Length == 0 ? 0 : NoticeHeight));
+
+    protected override void OnLayout(LayoutEventArgs e)
     {
-        base.OnLayout(eventArgs);
-        var padding = Pixels(12);
-        var gap = Pixels(4);
-        var buttonHeight = Pixels(34);
-        var top = (Height - buttonHeight) / 2;
-        var left = padding;
+        base.OnLayout(e);
+        if (_tabs is null)
+            return;
+
+        var rowHeight = Pixels(RowHeight);
+        var inset = Pixels(9);
+        var size = Pixels(30);
+        var y = (rowHeight - size) / 2;
+        var x = inset;
         foreach (var button in new[] { _back, _forward, _reload })
         {
-            button.SetBounds(left, top, buttonHeight, buttonHeight);
-            left += buttonHeight + gap;
+            button.SetBounds(x, y, size, size);
+            x += size + Pixels(2);
         }
 
-        var identityLeft = left + Pixels(12);
-        var identityWidth = Math.Max(0, ClientSize.Width - padding - identityLeft);
-        var showDetails = _details.Text.Length != 0;
-        _title.SetBounds(identityLeft, showDetails ? Pixels(8) : 0, identityWidth,
-            showDetails ? Pixels(21) : Height);
-        _details.SetBounds(identityLeft, Pixels(29), identityWidth, Pixels(17));
-        _details.Visible = showDetails;
+        var right = Width - inset;
+        foreach (var button in new[] { _isolated, _guest })
+        {
+            if (button == _guest && !button.Visible)
+                continue;
+            var labelWidth = TextRenderer.MeasureText(button.Text, button.Font).Width;
+            var width = labelWidth + Pixels(button == _isolated ? 38 : 16);
+            button.SetBounds(right - width, y, width, size);
+            right -= width + Pixels(5);
+        }
+
+        var tabsLeft = x + Pixels(8);
+        _tabs.SetBounds(tabsLeft, Pixels(4), Math.Max(0, right - tabsLeft), rowHeight - Pixels(8));
+        _notice.Padding = new Padding(Pixels(12), 0, Pixels(12), 0);
+        _notice.SetBounds(0, rowHeight, Width, Pixels(NoticeHeight));
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using var border = new Pen(PreviewTheme.Border);
-        var separator = _reload.Right + Pixels(10);
-        e.Graphics.DrawLine(border, separator, Pixels(15), separator, Height - Pixels(15));
-        e.Graphics.DrawLine(border, 0, Height - 1, Width, Height - 1);
+        using var divider = new Pen(PreviewTheme.ChromeDivider);
+        e.Graphics.DrawLine(divider, 0, Height - 1, Width, Height - 1);
     }
 
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (!disposing)
-            return;
-        _toolTip.Dispose();
-        _titleFont.Dispose();
-        _detailsFont.Dispose();
+        if (disposing)
+        {
+            _toolTip.Dispose();
+            _font.Dispose();
+        }
     }
 
-    private int Pixels(int logical) => (logical * DeviceDpi + 48) / 96;
+    private int Pixels(int value) => (value * DeviceDpi + 48) / 96;
+}
 
-    private enum ChromeGlyph { Back, Forward, Reload }
+internal enum ToolbarIcon { None, Back, Forward, Reload, Isolated, Close, Overflow }
 
-    private sealed class ChromeButton : Button
+internal sealed class ToolbarButton : Button
+{
+    private readonly ToolbarIcon _icon;
+    private bool _hover;
+    private bool _pressed;
+    public bool Filled { get; init; }
+
+    public ToolbarButton(string name, string accessibleName, ToolbarIcon icon)
     {
-        private readonly ChromeGlyph _glyph;
-        private bool _hover;
-        private bool _pressed;
+        _icon = icon;
+        Name = name;
+        AccessibleName = accessibleName;
+        AccessibleRole = AccessibleRole.PushButton;
+        UseMnemonic = false;
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+    }
 
-        public ChromeButton(string name, string accessibleName, ChromeGlyph glyph)
-        {
-            Name = name;
-            AccessibleName = accessibleName;
-            AccessibleRole = AccessibleRole.PushButton;
-            _glyph = glyph;
-            UseMnemonic = false;
-            FlatStyle = FlatStyle.Flat;
-            FlatAppearance.BorderSize = 0;
-            TabStop = true;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        }
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        _hover = true;
+        Invalidate();
+    }
 
-        protected override void OnMouseEnter(EventArgs e)
-        {
-            base.OnMouseEnter(e);
-            _hover = true;
-            Invalidate();
-        }
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        _hover = _pressed = false;
+        Invalidate();
+    }
 
-        protected override void OnMouseLeave(EventArgs e)
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left)
         {
-            base.OnMouseLeave(e);
-            _hover = false;
-            _pressed = false;
-            Invalidate();
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left)
-                return;
             _pressed = true;
             Invalidate();
         }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            base.OnMouseUp(e);
-            _pressed = false;
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var graphics = e.Graphics;
-            graphics.Clear(PreviewTheme.Window);
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
-            var background = ButtonBackground();
-            var inset = new Rectangle(1, 1, Width - 3, Height - 3);
-            if (inset.Width <= 0 || inset.Height <= 0)
-                return;
-
-            using var path = RoundedRectangle(inset, Pixels(8));
-            using var fill = new SolidBrush(background);
-            graphics.FillPath(fill, path);
-            var highlighted = PreviewTheme.IsHighContrast && (_hover || _pressed);
-            var foreground = Enabled
-                ? (highlighted ? PreviewTheme.AccentText : PreviewTheme.Text)
-                : PreviewTheme.DisabledText;
-            if (Focused && ShowFocusCues)
-            {
-                using var focus = new Pen(highlighted ? foreground : PreviewTheme.Focus, Math.Max(1, Pixels(2)));
-                graphics.DrawPath(focus, path);
-            }
-
-            var iconSize = Pixels(16);
-            var iconOffset = (Width - iconSize) / 2;
-            DrawGlyph(graphics, new Rectangle(iconOffset, (Height - iconSize) / 2, iconSize, iconSize), foreground);
-        }
-
-        private Color ButtonBackground()
-        {
-            if (!Enabled)
-                return PreviewTheme.Window;
-            if (_pressed)
-                return PreviewTheme.SurfacePressed;
-            if (_hover)
-                return PreviewTheme.SurfaceHover;
-            return PreviewTheme.Window;
-        }
-
-        private void DrawGlyph(Graphics graphics, Rectangle bounds, Color foreground)
-        {
-            using var pen = new Pen(foreground, Math.Max(1.4f, DeviceDpi / 96f * 1.7f))
-            {
-                StartCap = LineCap.Round,
-                EndCap = LineCap.Round,
-                LineJoin = LineJoin.Round
-            };
-            PointF At(float x, float y) => new(bounds.X + bounds.Width * x / 16, bounds.Y + bounds.Height * y / 16);
-            void Stroke(params PointF[] points) => graphics.DrawLines(pen, points);
-            switch (_glyph)
-            {
-                case ChromeGlyph.Back:
-                    Stroke(At(9, 3), At(4, 8), At(9, 13));
-                    Stroke(At(4, 8), At(14, 8));
-                    break;
-                case ChromeGlyph.Forward:
-                    Stroke(At(7, 3), At(12, 8), At(7, 13));
-                    Stroke(At(2, 8), At(12, 8));
-                    break;
-                case ChromeGlyph.Reload:
-                    var arc = new RectangleF(At(2, 2), new SizeF(bounds.Width * .75f, bounds.Height * .75f));
-                    graphics.DrawArc(pen, arc, 45, 275);
-                    Stroke(At(14, 2), At(14, 6), At(10, 6));
-                    break;
-            }
-        }
-
-        private static GraphicsPath RoundedRectangle(Rectangle bounds, int radius)
-        {
-            var path = new GraphicsPath();
-            var diameter = Math.Min(2 * radius, Math.Min(bounds.Width, bounds.Height));
-            path.AddArc(bounds.X, bounds.Y, diameter, diameter, 180, 90);
-            path.AddArc(bounds.Right - diameter, bounds.Y, diameter, diameter, 270, 90);
-            path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
-            path.AddArc(bounds.X, bounds.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        private int Pixels(int logical) => (logical * DeviceDpi + 48) / 96;
     }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        _pressed = false;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (Width < 4 || Height < 4)
+            return;
+
+        var graphics = e.Graphics;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var shape = PreviewTheme.RoundedPath(new Rectangle(1, 1, Width - 3, Height - 3), Pixels(8));
+        if (Focused || (_hover && Enabled) || Filled)
+        {
+            using var brush = new SolidBrush(_pressed ? PreviewTheme.SurfacePressed :
+                _hover && Enabled ? PreviewTheme.SurfaceHover : PreviewTheme.Surface);
+            graphics.FillPath(brush, shape);
+        }
+        if (Focused && ShowFocusCues)
+        {
+            using var outline = new Pen(PreviewTheme.Focus, Math.Max(1, Pixels(2)));
+            graphics.DrawPath(outline, shape);
+        }
+        var foreground = Enabled
+            ? PreviewTheme.IsHighContrast && _hover ? PreviewTheme.AccentText : PreviewTheme.Text
+            : PreviewTheme.DisabledText;
+
+        var iconSize = Pixels(_icon == ToolbarIcon.Close ? 12 : 16);
+        if (_icon != ToolbarIcon.None)
+        {
+            var iconX = Text.Length == 0 ? (Width - iconSize) / 2 : Pixels(9);
+            DrawIcon(graphics, new Rectangle(iconX, (Height - iconSize) / 2, iconSize, iconSize), foreground);
+        }
+        if (Text.Length > 0)
+        {
+            var textLeft = _icon == ToolbarIcon.None ? Pixels(2) : Pixels(29);
+            var textRect = new Rectangle(textLeft, 0, Math.Max(0, Width - textLeft - Pixels(5)), Height);
+            var align = _icon == ToolbarIcon.None ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left;
+            TextRenderer.DrawText(graphics, Text, Font, textRect, foreground, align |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    private void DrawIcon(Graphics graphics, Rectangle bounds, Color foreground)
+    {
+        using var pen = new Pen(foreground, Math.Max(1.3f, DeviceDpi / 96f * 1.5f))
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+        PointF At(float x, float y) => new(bounds.X + bounds.Width * x / 16, bounds.Y + bounds.Height * y / 16);
+        void Stroke(params PointF[] points) => graphics.DrawLines(pen, points);
+        switch (_icon)
+        {
+            case ToolbarIcon.Back:
+                Stroke(At(8, 3), At(3, 8), At(8, 13));
+                Stroke(At(3, 8), At(14, 8));
+                break;
+            case ToolbarIcon.Forward:
+                Stroke(At(8, 3), At(13, 8), At(8, 13));
+                Stroke(At(2, 8), At(13, 8));
+                break;
+            case ToolbarIcon.Reload:
+                var arc = new RectangleF(At(2, 2), new SizeF(bounds.Width * .75f, bounds.Height * .75f));
+                graphics.DrawArc(pen, arc, 45, 275);
+                Stroke(At(14, 2), At(14, 6), At(10, 6));
+                break;
+            case ToolbarIcon.Isolated:
+                Stroke(At(7, 6), At(7, 2), At(14, 2), At(14, 10), At(10, 10));
+                Stroke(At(2, 6), At(10, 6), At(10, 14), At(2, 14), At(2, 6));
+                break;
+            case ToolbarIcon.Close:
+                Stroke(At(4, 4), At(12, 12));
+                Stroke(At(4, 12), At(12, 4));
+                break;
+            case ToolbarIcon.Overflow:
+                using (var dot = new SolidBrush(foreground))
+                    foreach (var x in new[] { 3f, 8f, 13f })
+                    {
+                        var center = At(x, 8);
+                        var diameter = bounds.Width * .15f;
+                        graphics.FillEllipse(dot, center.X - diameter / 2, center.Y - diameter / 2, diameter, diameter);
+                    }
+                break;
+        }
+    }
+
+    private int Pixels(int value) => (value * DeviceDpi + 48) / 96;
 }

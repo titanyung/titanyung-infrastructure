@@ -19,8 +19,9 @@ internal static class Program
             try
             {
                 using var smoke = new SmokeTest(report);
-                using var window = new PreviewWindow(smoke);
-                Application.Run(window);
+                using var session = new BrowserSession(smoke);
+                session.OpenWindow();
+                Application.Run(session);
             }
             catch (Exception exception)
             {
@@ -43,8 +44,9 @@ internal static class Program
         if (args.Length != 0)
             return 2;
 
-        using var normalWindow = new PreviewWindow();
-        Application.Run(normalWindow);
+        using var normalSession = new BrowserSession();
+        normalSession.OpenWindow();
+        Application.Run(normalSession);
         return 0;
     }
 }

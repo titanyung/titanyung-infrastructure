@@ -29,16 +29,20 @@ internal sealed class SmokeChecks
     public bool ControlInitialized { get; set; }
     public bool SecureOrigin { get; set; }
     public bool WorkbenchAuthentication { get; set; }
-    public bool LinksOpenInNewWindow { get; set; }
-    public bool ScriptPopupOpensInNewWindow { get; set; }
+    public bool DirectLinkOpensInNewTab { get; set; }
+    public bool LinksOpenInNewTab { get; set; }
+    public bool ScriptPopupOpensInNewTab { get; set; }
     public bool NativeBackNavigation { get; set; }
     public bool ReloadNavigation { get; set; }
     public bool TelevisionFromDashboard { get; set; }
     public bool JadeAddressFromDashboard { get; set; }
     public bool TelevisionTrackingProfileIsolated { get; set; }
+    public bool JadeGuestRetryIsolated { get; set; }
     public bool BrandingRestored { get; set; }
-    public bool WorkbenchWindowPreserved { get; set; }
+    public bool WorkbenchTabPreserved { get; set; }
     public bool NarrowChromeFits { get; set; }
+    public bool IsolatedWindowDataSeparated { get; set; }
+    public bool IsolatedWindowTabsStayLocal { get; set; }
 }
 
 internal sealed class SmokeDiagnostics
@@ -67,6 +71,7 @@ internal sealed class SmokeTest : IDisposable
 {
     private const string FixtureUsername = "preview-fixture";
     private const string FixturePassword = "smoke-only";
+    private const string OverflowPathPrefix = "/layout/overflow/";
     private readonly FixtureServer _fixture = new();
     private readonly string _temporaryPath = Path.Combine(Path.GetTempPath(), "task-webview2-smoke-" + Guid.NewGuid());
     private int _authenticationPrompts;
@@ -78,9 +83,15 @@ internal sealed class SmokeTest : IDisposable
     public string WorkbenchAddress => _fixture.Address("127.0.0.1", "/workbench");
     public string DashboardAddress => _fixture.Address("localhost", "/dashboard");
     public string TelevisionAddress => _fixture.Address("localhost", "/live");
+    private string JadeErrorAddress => _fixture.Address("localhost", "/live/player-error");
+    private string GuestRedirectAddress => _fixture.Address("localhost", "/live/redirect");
 
     public bool IsTelevisionAddress(string address) =>
-        address == TelevisionAddress || address == _fixture.Address("localhost", "/live/next");
+        IsJadePlaybackAddress(address) || address == GuestRedirectAddress ||
+        address == _fixture.Address("localhost", "/live/next");
+
+    public bool IsJadePlaybackAddress(string address) =>
+        address == TelevisionAddress || address == JadeErrorAddress;
 
     public bool IsFixtureUri(Uri uri) =>
         uri.Scheme == Uri.UriSchemeHttps && uri.Port == _fixture.Port &&
@@ -132,11 +143,12 @@ internal sealed class SmokeTest : IDisposable
     {
         const string dashboard = "https://nav.titanyung.top/";
         const string homepage = "https://www.mytvsuper.com/tc/home/";
-        const string jade = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+        const string jade = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
         if (PreviewWindow.DashboardJadeAddress(dashboard, homepage) != jade ||
             PreviewWindow.DashboardJadeAddress("https://task.titanyung.top/", "https://www.mytvsuper.com/") != jade ||
             PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com/tc/live/81/翡翠台/") != jade ||
             PreviewWindow.DashboardJadeAddress(dashboard, jade) != jade ||
+            PreviewWindow.DashboardJadeAddress(dashboard, "https://mytvsuper.com/tc/live/81/翡翠台/") != jade ||
             PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com/tc/live/82/") is not null ||
             PreviewWindow.DashboardJadeAddress(dashboard, homepage + "?next=account") is not null ||
             PreviewWindow.DashboardJadeAddress(dashboard, "https://www.mytvsuper.com.example.invalid/tc/home/") is not null ||
@@ -144,12 +156,19 @@ internal sealed class SmokeTest : IDisposable
             PreviewWindow.DashboardJadeAddress(jade, homepage) is not null)
             throw new InvalidOperationException("The dashboard Jade URL changed an unrelated navigation or missed the live channel.");
 
+        if (!PreviewWindow.IsJadeLiveAddress(jade) ||
+            !PreviewWindow.IsJadeLiveAddress("https://mytvsuper.com/en/live/81/") ||
+            PreviewWindow.IsJadeLiveAddress("https://www.mytvsuper.com/tc/live/810/") ||
+            PreviewWindow.IsJadeLiveAddress("https://mytvsuper.com.example.invalid/tc/live/81/") ||
+            PreviewWindow.IsJadeLiveAddress("https://www.mytvsuper.com:8443/tc/live/81/"))
+            throw new InvalidOperationException("The playback retry must stay scoped to the official Jade live page.");
+
         Report.Checks.JadeAddressFromDashboard = true;
     }
 
     public async Task RunAsync(PreviewWindow window, string runtimeVersion)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
         var cancellation = timeout.Token;
 
         Report.RuntimeVersion = runtimeVersion;
@@ -166,20 +185,30 @@ internal sealed class SmokeTest : IDisposable
             throw new InvalidOperationException("The workbench fixture is not a secure document.");
         Report.Checks.SecureOrigin = true;
 
-        Report.Stage = "link-opens-in-new-window";
+        Report.Stage = "direct-link-opens-in-new-tab";
+        await ClickAsync(workbench, "dashboard-direct", cancellation);
+        var direct = await WaitForTabAsync(window, DashboardAddress, "dashboard-view", cancellation);
+        if (window.CurrentCore != direct || window.BrowserWindowCount != 1 ||
+            window.BrowserTabCount != 2 || direct == workbench || workbench.Source != WorkbenchAddress)
+            throw new InvalidOperationException("An ordinary workbench link replaced the opener or opened another window.");
+        window.CloseTab(direct);
+        window.SelectTab(workbench);
+        Report.Checks.DirectLinkOpensInNewTab = true;
+
+        Report.Stage = "link-opens-in-new-tab";
         await ClickAsync(workbench, "dashboard", cancellation);
-        var dashboardWindow = await WaitForWindowAsync(() => window.LastOpenedWindow, cancellation);
-        var dashboard = await WaitForDocumentAsync(dashboardWindow, DashboardAddress, "dashboard-view", cancellation);
-        if (dashboardWindow.Handle == window.Handle || dashboard == workbench || window.BrowserWindowCount != 2 || workbench.Source != WorkbenchAddress)
-            throw new InvalidOperationException("The workbench link did not leave its original page in a separate app window.");
-        Report.Checks.LinksOpenInNewWindow = true;
+        var dashboard = await WaitForTabAsync(window, DashboardAddress, "dashboard-view", cancellation);
+        if (window.CurrentCore != dashboard || window.BrowserWindowCount != 1 ||
+            window.BrowserTabCount != 2 || dashboard == workbench || workbench.Source != WorkbenchAddress)
+            throw new InvalidOperationException("The workbench popup did not preserve its opener in the same app window.");
+        Report.Checks.LinksOpenInNewTab = true;
 
         Report.Stage = "television-link-from-dashboard";
         await ClickAsync(dashboard, "television", cancellation);
-        var televisionWindow = await WaitForWindowAsync(() => dashboardWindow.LastOpenedWindow, cancellation);
-        var tv = await WaitForDocumentAsync(televisionWindow, TelevisionAddress, "main-video", cancellation);
-        if (televisionWindow.Handle == dashboardWindow.Handle || tv == dashboard || window.BrowserWindowCount != 3 || dashboard.Source != DashboardAddress)
-            throw new InvalidOperationException("The dashboard television link did not open its own window.");
+        var tv = await WaitForTabAsync(window, TelevisionAddress, "main-video", cancellation);
+        if (window.CurrentCore != tv || window.BrowserWindowCount != 1 ||
+            window.BrowserTabCount != 3 || tv == dashboard || dashboard.Source != DashboardAddress)
+            throw new InvalidOperationException("The dashboard television link did not preserve its opener in a second tab.");
         Report.Checks.TelevisionFromDashboard = true;
         VerifyJadeAddress();
         if (tv.Profile.ProfileName == workbench.Profile.ProfileName ||
@@ -188,71 +217,221 @@ internal sealed class SmokeTest : IDisposable
             dashboard.Profile.PreferredTrackingPreventionLevel != originalTrackingLevel ||
             workbench.Profile.PreferredTrackingPreventionLevel != originalTrackingLevel)
             throw new InvalidOperationException("The television tracking preference changed the default app profile.");
-        if (window.Text != PreviewTheme.AppName || !televisionWindow.Text.EndsWith(" · " + PreviewTheme.AppName, StringComparison.Ordinal) ||
-            window.Icon != PreviewTheme.WindowIcon || televisionWindow.Icon != PreviewTheme.WindowIcon ||
-            window.NavigationButtonCount != 3 || televisionWindow.NavigationButtonCount != 3)
+        var workbenchTab = window.Controls.Find("PageTabSelect", true).OfType<Button>()
+            .Single(button => button.Text == "工作台");
+        workbenchTab.PerformClick();
+        if (window.CurrentCore != workbench || window.Text != PreviewTheme.AppName || window.Icon != PreviewTheme.WindowIcon ||
+            window.NavigationButtonCount != 4)
             throw new InvalidOperationException("The installed application name, icon or navigation controls do not match.");
+        window.SelectTab(tv);
+        if (!window.Text.EndsWith(" · " + PreviewTheme.AppName, StringComparison.Ordinal))
+            throw new InvalidOperationException("The active tab title did not update the app window.");
         Report.Checks.BrandingRestored = true;
 
         Report.Stage = "back-navigation";
-        await ClickAsync(tv, "next", cancellation);
         var nextPage = _fixture.Address("localhost", "/live/next");
-        await WaitForDocumentAsync(televisionWindow, nextPage, "next-video", cancellation);
+        tv.Navigate(nextPage);
+        await WaitForDocumentAsync(window, nextPage, "next-video", cancellation);
         if (!tv.CanGoBack)
             throw new InvalidOperationException("The embedded TV tab has no back history.");
-        televisionWindow.GoBack();
-        var returned = await WaitForDocumentAsync(televisionWindow, TelevisionAddress, "main-video", cancellation);
+        window.GoBack();
+        var returned = await WaitForDocumentAsync(window, TelevisionAddress, "main-video", cancellation);
         if (returned != tv)
             throw new InvalidOperationException("Back did not reuse the embedded TV tab.");
         Report.Checks.NativeBackNavigation = true;
 
         Report.Stage = "reload-navigation";
         var previousRequests = _fixture.MainTelevisionRequests;
-        televisionWindow.Reload();
+        window.Reload();
         while (_fixture.MainTelevisionRequests == previousRequests)
             await Task.Delay(100, cancellation);
-        await WaitForDocumentAsync(televisionWindow, TelevisionAddress, "main-video", cancellation);
+        await WaitForDocumentAsync(window, TelevisionAddress, "main-video", cancellation);
         Report.Checks.ReloadNavigation = true;
 
-        Report.Stage = "script-popup-opens-in-new-window";
+        Report.Stage = "script-popup-opens-in-new-tab";
         await EvaluateWithGestureAsync(tv, $"window.open({JsonSerializer.Serialize(nextPage)}, '_blank')", cancellation);
-        var scriptWindow = await WaitForWindowAsync(() => televisionWindow.LastOpenedWindow, cancellation);
-        var scriptCore = await WaitForDocumentAsync(scriptWindow, nextPage, "next-video", cancellation);
-        if (scriptWindow == window || scriptWindow == televisionWindow || window.BrowserWindowCount != 4 || tv.Source != TelevisionAddress)
+        var scriptCore = await WaitForTabAsync(window, nextPage, "next-video", cancellation);
+        if (window.CurrentCore != scriptCore || window.BrowserWindowCount != 1 ||
+            window.BrowserTabCount != 4 || scriptCore == tv || tv.Source != TelevisionAddress)
             throw new InvalidOperationException("A scripted popup did not open independently of its source page.");
-        if (scriptCore.Profile.ProfileName != tv.Profile.ProfileName)
+        if (scriptCore.Profile.ProfileName != tv.Profile.ProfileName ||
+            await scriptCore.ExecuteScriptAsync("window.opener !== null").WaitAsync(cancellation) != "true")
             throw new InvalidOperationException("A television popup did not reuse the television profile.");
-        Report.Checks.ScriptPopupOpensInNewWindow = true;
-        scriptWindow.Close();
+        Report.Checks.ScriptPopupOpensInNewTab = true;
+        window.CloseTab(scriptCore);
+        window.SelectTab(tv);
 
         Report.Stage = "television-profile-boundary";
         await EvaluateWithGestureAsync(tv, $"window.open({JsonSerializer.Serialize(DashboardAddress)}, '_blank')", cancellation);
-        var ordinaryWindow = await WaitForWindowAsync(() => televisionWindow.LastOpenedWindow, cancellation);
-        var ordinaryCore = await WaitForDocumentAsync(ordinaryWindow, DashboardAddress, "dashboard-view", cancellation);
+        var ordinaryCore = await WaitForTabAsync(window, DashboardAddress, "dashboard-view", cancellation);
         if (ordinaryCore.Profile.ProfileName != workbench.Profile.ProfileName ||
             ordinaryCore.Profile.PreferredTrackingPreventionLevel != originalTrackingLevel)
             throw new InvalidOperationException("A link outside television inherited its playback tracking preference.");
-        ordinaryWindow.Close();
+        window.CloseTab(ordinaryCore);
         Report.Checks.TelevisionTrackingProfileIsolated = true;
 
         Report.Stage = "workbench-return";
-        window.Close();
-        if (window.Visible || window.IsDisposed || !televisionWindow.Visible)
-            throw new InvalidOperationException("Closing the workbench also affected the independent TVB window.");
-        televisionWindow.OpenWorkbench();
+        window.SelectTab(tv);
+        window.OpenWorkbench();
         var workbenchAgain = await WaitForDocumentAsync(window, WorkbenchAddress, "workbench", cancellation);
-        if (!window.Visible || workbenchAgain != workbench || window.BrowserWindowCount != 3 || televisionWindow.IsDisposed)
-            throw new InvalidOperationException("Returning to the workbench did not preserve both windows.");
-        Report.Checks.WorkbenchWindowPreserved = true;
+        if (!window.Visible || workbenchAgain != workbench || window.BrowserWindowCount != 1 ||
+            window.BrowserTabCount != 3 || tv.Source != TelevisionAddress || dashboard.Source != DashboardAddress)
+            throw new InvalidOperationException("Returning to the workbench did not preserve the open tabs.");
+        Report.Checks.WorkbenchTabPreserved = true;
 
         Report.Stage = "window-layout";
-        await VerifyLayoutAsync(window, televisionWindow, cancellation);
+        await VerifyLayoutAsync(window, workbench, tv, cancellation);
         Report.Checks.NarrowChromeFits = true;
-        televisionWindow.Close();
-        dashboardWindow.Close();
+
+        Report.Stage = "jade-guest-retry";
+        await VerifyJadeGuestRetryAsync(window, workbench, tv, nextPage, cancellation);
+        Report.Checks.JadeGuestRetryIsolated = true;
+
+        window.CloseTab(tv);
+        window.CloseTab(dashboard);
+        window.SelectTab(workbench);
+        await VerifyIsolatedWindowAsync(window, workbench, cancellation);
 
         Report.Stage = "complete";
         Report.Passed = true;
+    }
+
+    private async Task VerifyJadeGuestRetryAsync(
+        PreviewWindow window, CoreWebView2 workbench, CoreWebView2 tv, string nextPage, CancellationToken cancellation)
+    {
+        window.SelectTab(tv);
+        var retry = (Button)window.Controls.Find("JadeGuestRetry", true).Single();
+        if (retry.Visible)
+            throw new InvalidOperationException("The guest retry appeared during a healthy television navigation.");
+
+        const string cookieName = "task-fixture-tv";
+        var normalCookie = tv.CookieManager.CreateCookie(cookieName, "regular", "localhost", "/");
+        tv.CookieManager.AddOrUpdateCookie(normalCookie);
+        tv.Navigate(JadeErrorAddress);
+        await WaitForDocumentAsync(window, JadeErrorAddress, "player-error", cancellation);
+        while (!retry.Visible)
+            await Task.Delay(100, cancellation);
+
+        Report.Stage = "jade-guest-tab";
+        retry.PerformClick();
+        var guest = await WaitForTabAsync(window, TelevisionAddress, "main-video", cancellation);
+        if (window.CurrentCore != guest || window.BrowserWindowCount != 1 ||
+            guest == tv || window.BrowserTabCount != 4 ||
+            !guest.Profile.IsInPrivateModeEnabled || tv.Profile.IsInPrivateModeEnabled ||
+            workbench.Profile.IsInPrivateModeEnabled ||
+            tv.Source != JadeErrorAddress || guest.Profile.ProfileName == tv.Profile.ProfileName)
+            throw new InvalidOperationException("Guest retry did not preserve the original player in its own profile.");
+
+        Report.Stage = "jade-guest-cookies";
+        var guestCookies = await guest.CookieManager.GetCookiesAsync(TelevisionAddress).WaitAsync(cancellation);
+        var normalCookies = await tv.CookieManager.GetCookiesAsync(TelevisionAddress).WaitAsync(cancellation);
+        if (guestCookies.Any(cookie => cookie.Name == cookieName) || !normalCookies.Any(cookie => cookie.Name == cookieName))
+            throw new InvalidOperationException("Guest retry did not isolate existing television cookies.");
+
+        Report.Stage = "jade-guest-popup";
+        await EvaluateWithGestureAsync(guest, $"window.open({JsonSerializer.Serialize(nextPage)}, '_blank')", cancellation);
+        var guestPopupCore = await WaitForTabAsync(window, nextPage, "next-video", cancellation);
+        if (!guestPopupCore.Profile.IsInPrivateModeEnabled || guestPopupCore.Profile.ProfileName != guest.Profile.ProfileName)
+            throw new InvalidOperationException("A new guest television tab left the guest profile.");
+        window.CloseTab(guestPopupCore);
+        window.SelectTab(guest);
+
+        Report.Stage = "jade-guest-blocks-external-redirect";
+        var redirected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void RecordRedirect(object? sender, CoreWebView2NavigationStartingEventArgs args)
+        {
+            if (args.IsRedirected && args.Uri == DashboardAddress && args.Cancel)
+                redirected.TrySetResult();
+        }
+        guest.NavigationStarting += RecordRedirect;
+        try
+        {
+            guest.Navigate(GuestRedirectAddress);
+            await redirected.Task.WaitAsync(cancellation);
+        }
+        finally
+        {
+            guest.NavigationStarting -= RecordRedirect;
+        }
+        if (window.BrowserWindowCount != 1 || window.BrowserTabCount != 4 || window.CurrentCore != guest)
+            throw new InvalidOperationException("Automatic external navigation silently opened the regular profile.");
+
+        Report.Stage = "jade-guest-explicit-external-link";
+        await EvaluateWithGestureAsync(guest, $"window.open({JsonSerializer.Serialize(DashboardAddress)}, '_blank')", cancellation);
+        var ordinaryCore = await WaitForTabAsync(window, DashboardAddress, "dashboard-view", cancellation);
+        if (ordinaryCore.Profile.IsInPrivateModeEnabled || ordinaryCore.Profile.ProfileName != workbench.Profile.ProfileName)
+            throw new InvalidOperationException("An explicit external link did not leave the guest profile.");
+        window.CloseTab(ordinaryCore);
+
+        Report.Stage = "jade-guest-retry-visibility";
+        window.SelectTab(guest);
+        guest.Navigate(JadeErrorAddress);
+        await WaitForDocumentAsync(window, JadeErrorAddress, "player-error", cancellation);
+        await Task.Delay(1400, cancellation);
+        if (retry.Visible)
+            throw new InvalidOperationException("The guest retry leaked into a guest tab.");
+        window.SelectTab(tv);
+        tv.Navigate(nextPage);
+        await WaitForDocumentAsync(window, nextPage, "next-video", cancellation);
+        await Task.Delay(1400, cancellation);
+        if (retry.Visible)
+            throw new InvalidOperationException("The guest retry leaked into a non-Jade tab.");
+        window.CloseTab(guest);
+    }
+
+    private async Task VerifyIsolatedWindowAsync(
+        PreviewWindow window, CoreWebView2 workbench, CancellationToken cancellation)
+    {
+        Report.Stage = "isolated-window-data";
+        const string key = "task-fixture-window";
+        var ordinaryCookie = workbench.CookieManager.CreateCookie(key, "ordinary", "127.0.0.1", "/");
+        workbench.CookieManager.AddOrUpdateCookie(ordinaryCookie);
+        await workbench.ExecuteScriptAsync($"localStorage.setItem('{key}', 'ordinary')").WaitAsync(cancellation);
+        var challengesBefore = _authenticationPrompts;
+        var button = (Button)window.Controls.Find("NewIsolatedWindow", true).Single();
+        button.PerformClick();
+        var isolated = await WaitForWindowAsync(() => window.LastIsolatedWindow, cancellation);
+        try
+        {
+            var isolatedCore = await WaitForDocumentAsync(isolated, WorkbenchAddress, "workbench", cancellation);
+            if (isolated.Handle == window.Handle || window.BrowserWindowCount != 2 || window.BrowserTabCount != 1 ||
+                isolated.BrowserTabCount != 1 || _authenticationPrompts != challengesBefore + 1 ||
+                string.Equals(isolatedCore.Environment.UserDataFolder, workbench.Environment.UserDataFolder, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The independent window did not start a separate authenticated browser session.");
+
+            var originalCookies = await workbench.CookieManager.GetCookiesAsync(WorkbenchAddress).WaitAsync(cancellation);
+            var isolatedCookies = await isolatedCore.CookieManager.GetCookiesAsync(WorkbenchAddress).WaitAsync(cancellation);
+            var storage = await isolatedCore.ExecuteScriptAsync($"localStorage.getItem('{key}')").WaitAsync(cancellation);
+            if (!originalCookies.Any(cookie => cookie.Name == key && cookie.Value == "ordinary") ||
+                isolatedCookies.Any(cookie => cookie.Name == key) || storage != "null")
+                throw new InvalidOperationException("The independent window inherited cookies or site storage.");
+            Report.Checks.IsolatedWindowDataSeparated = true;
+
+            Report.Stage = "isolated-window-local-tabs";
+            var isolatedCookie = isolatedCore.CookieManager.CreateCookie(key, "isolated", "127.0.0.1", "/");
+            isolatedCore.CookieManager.AddOrUpdateCookie(isolatedCookie);
+            await isolatedCore.ExecuteScriptAsync($"localStorage.setItem('{key}', 'isolated')").WaitAsync(cancellation);
+            await EvaluateWithGestureAsync(isolatedCore, $"window.open({JsonSerializer.Serialize(WorkbenchAddress)}, '_blank')", cancellation);
+            var popup = await WaitForTabAsync(isolated, WorkbenchAddress, "workbench", cancellation);
+            var popupCookies = await popup.CookieManager.GetCookiesAsync(WorkbenchAddress).WaitAsync(cancellation);
+            var popupStorage = await popup.ExecuteScriptAsync($"localStorage.getItem('{key}')").WaitAsync(cancellation);
+            var ordinaryStorage = await workbench.ExecuteScriptAsync($"localStorage.getItem('{key}')").WaitAsync(cancellation);
+            if (popup == isolatedCore || isolated.CurrentCore != popup || isolated.BrowserTabCount != 2 ||
+                window.BrowserTabCount != 1 || window.BrowserWindowCount != 2 ||
+                popup.Environment.UserDataFolder != isolatedCore.Environment.UserDataFolder ||
+                !popupCookies.Any(cookie => cookie.Name == key && cookie.Value == "isolated") ||
+                popupStorage != "\"isolated\"" || ordinaryStorage != "\"ordinary\"")
+                throw new InvalidOperationException("The popup did not stay inside the independent window's browser session.");
+            Report.Checks.IsolatedWindowTabsStayLocal = true;
+        }
+        finally
+        {
+            isolated.Close();
+        }
+
+        if (window.IsDisposed || window.CurrentCore != workbench ||
+            window.BrowserWindowCount != 1 || workbench.Source != WorkbenchAddress)
+            throw new InvalidOperationException("Closing the independent window affected the workbench.");
     }
 
     private static CoreWebView2 TaskCore(PreviewWindow window) =>
@@ -268,14 +447,22 @@ internal sealed class SmokeTest : IDisposable
         }
     }
 
-    private static async Task<CoreWebView2> WaitForDocumentAsync(
-        PreviewWindow window, string address, string marker, CancellationToken cancellation)
+    private static Task<CoreWebView2> WaitForDocumentAsync(
+        PreviewWindow window, string address, string marker, CancellationToken cancellation) =>
+        WaitForPageAsync(() => window.CurrentCore, address, marker, cancellation);
+
+    private static Task<CoreWebView2> WaitForTabAsync(
+        PreviewWindow window, string address, string marker, CancellationToken cancellation) =>
+        WaitForPageAsync(() => window.LastOpenedTab, address, marker, cancellation);
+
+    private static async Task<CoreWebView2> WaitForPageAsync(
+        Func<CoreWebView2?> findCore, string address, string marker, CancellationToken cancellation)
     {
         var script = $"document.getElementById({JsonSerializer.Serialize(marker)}) !== null";
         while (true)
         {
             cancellation.ThrowIfCancellationRequested();
-            var core = window.CurrentCore;
+            var core = findCore();
             if (core?.Source == address &&
                 await core.ExecuteScriptAsync(script).WaitAsync(cancellation) == "true")
                 return core;
@@ -284,8 +471,24 @@ internal sealed class SmokeTest : IDisposable
         }
     }
 
-    private static Task ClickAsync(CoreWebView2 core, string element, CancellationToken cancellation) =>
-        EvaluateWithGestureAsync(core, $"document.getElementById({JsonSerializer.Serialize(element)}).click()", cancellation);
+    private static async Task ClickAsync(CoreWebView2 core, string element, CancellationToken cancellation)
+    {
+        var coordinates = await core.ExecuteScriptAsync($$"""
+            (() => {
+                const link = document.getElementById({{JsonSerializer.Serialize(element)}});
+                link.scrollIntoView({ block: 'center' });
+                const bounds = link.getBoundingClientRect();
+                return [bounds.left + bounds.width / 2, bounds.top + bounds.height / 2];
+            })()
+            """).WaitAsync(cancellation);
+        var point = JsonSerializer.Deserialize<double[]>(coordinates) ??
+            throw new InvalidOperationException("The fixture link did not have a clickable position.");
+        foreach (var type in new[] { "mousePressed", "mouseReleased" })
+        {
+            var arguments = JsonSerializer.Serialize(new { type, x = point[0], y = point[1], button = "left", clickCount = 1 });
+            await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", arguments).WaitAsync(cancellation);
+        }
+    }
 
     private static async Task EvaluateWithGestureAsync(CoreWebView2 core, string expression, CancellationToken cancellation)
     {
@@ -293,34 +496,133 @@ internal sealed class SmokeTest : IDisposable
         await core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", arguments).WaitAsync(cancellation);
     }
 
-    private static async Task VerifyLayoutAsync(PreviewWindow workbench, PreviewWindow television, CancellationToken cancellation)
+    private async Task VerifyLayoutAsync(
+        PreviewWindow window, CoreWebView2 workbench, CoreWebView2 television, CancellationToken cancellation)
     {
         var captureDirectory = Environment.GetEnvironmentVariable("TASK_WEBVIEW2_SMOKE_CAPTURE_DIR");
         var capture = !string.IsNullOrEmpty(captureDirectory) && Path.IsPathFullyQualified(captureDirectory);
+        var overflow = (Button)window.Controls.Find("TabsOverflowButton", true).Single();
+
+        window.SelectTab(workbench);
+        ArrangeWindow(window, 1160, 720);
+        VerifyCompactRow(window);
+        if (overflow.Visible && window.ClientSize.Width >= 1000 * window.DeviceDpi / 96.0)
+            throw new InvalidOperationException("The overflow picker appeared even though the workbench tabs fit.");
+
         if (capture)
         {
             Directory.CreateDirectory(captureDirectory!);
-            ArrangeWindow(workbench, 1160, 720);
-            await CaptureWindowAsync(workbench, Path.Combine(captureDirectory!, "WebView2-preview-workbench.png"), cancellation);
+            await CaptureWindowAsync(window, Path.Combine(captureDirectory!, "WebView2-preview-workbench.png"), cancellation);
         }
 
-        ArrangeWindow(television, 720, 520);
-        var content = television.ActiveContentBounds;
-        var chrome = television.NavigationChromeHeight;
-        var scale = television.DeviceDpi / 96.0;
-        if (chrome < 32 * scale || chrome > 110 * scale || content.Width < television.ClientSize.Width - 2 ||
-            content.Height < television.ClientSize.Height - chrome - 2)
-            throw new InvalidOperationException($"Compact chrome does not fit: {chrome}px header, {content.Width}x{content.Height}px content.");
+        window.SelectTab(television);
+        ArrangeWindow(window, 720, 520);
+        VerifyCompactRow(window);
+        await VerifyOverflowPickerAsync(window, television, overflow, cancellation);
+        Report.Stage = "window-layout";
+        VerifyCompactRow(window);
 
         if (capture)
-            await CaptureWindowAsync(television, Path.Combine(captureDirectory!, "WebView2-preview-secondary.png"), cancellation);
+            await CaptureWindowAsync(window, Path.Combine(captureDirectory!, "WebView2-preview-secondary.png"), cancellation);
+    }
+
+    private static void VerifyCompactRow(PreviewWindow window)
+    {
+        var navigation = window.Controls.Find("NavigationChrome", true).Single();
+        var tabs = navigation.Controls.Find("PageTabs", true).Single();
+        var back = navigation.Controls.Find("BackButton", true).Single();
+        var isolated = navigation.Controls.Find("NewIsolatedWindow", true).Single();
+        Rectangle Bounds(Control control) => window.RectangleToClient(control.RectangleToScreen(control.ClientRectangle));
+        static double Midline(Rectangle bounds) => bounds.Top + bounds.Height / 2.0;
+
+        var content = window.ActiveContentBounds;
+        var chrome = window.NavigationChromeHeight;
+        var scale = window.DeviceDpi / 96.0;
+        var tabBounds = Bounds(tabs);
+        var backBounds = Bounds(back);
+        var isolatedBounds = Bounds(isolated);
+        if (chrome < 48 * scale - 1 || chrome > 56 * scale + 1 ||
+            content.Left != 0 || content.Right != window.ClientSize.Width ||
+            Math.Abs(content.Top - chrome) > 2 || content.Bottom != window.ClientSize.Height ||
+            !tabs.Visible || !back.Visible || !isolated.Visible || tabBounds.Width <= 0 ||
+            backBounds.Left < 0 || isolatedBounds.Right > window.ClientSize.Width ||
+            backBounds.Right > tabBounds.Left || tabBounds.Right > isolatedBounds.Left ||
+            Math.Abs(Midline(tabBounds) - Midline(backBounds)) > 5 * scale ||
+            Math.Abs(Midline(tabBounds) - Midline(isolatedBounds)) > 5 * scale)
+            throw new InvalidOperationException($"Single-row chrome does not fit: {chrome}px header, {content.Width}x{content.Height}px content.");
+    }
+
+    private async Task VerifyOverflowPickerAsync(
+        PreviewWindow window, CoreWebView2 television, Button overflow, CancellationToken cancellation)
+    {
+        Report.Stage = "tab-overflow-picker";
+        var originalCount = window.BrowserTabCount;
+        var extraTabs = new List<CoreWebView2>();
+        try
+        {
+            CoreWebView2? hidden = null;
+            var opener = television;
+            for (var index = 1; index <= 8 && hidden is null; index++)
+            {
+                var address = _fixture.Address("localhost", OverflowPathPrefix + index);
+                await EvaluateWithGestureAsync(opener, $"window.open({JsonSerializer.Serialize(address)}, '_blank')", cancellation);
+                opener = await WaitForTabAsync(window, address, "overflow-page", cancellation);
+                extraTabs.Add(opener);
+                if (overflow.Visible && extraTabs.Count > 1)
+                {
+                    var buttons = window.Controls.Find("PageTabSelect", true).OfType<Button>();
+                    hidden = extraTabs.Take(extraTabs.Count - 1).FirstOrDefault(core =>
+                        buttons.Any(button => !button.Visible && button.Text == core.DocumentTitle));
+                }
+            }
+
+            if (hidden is null || !overflow.Visible || !overflow.Enabled ||
+                overflow.Parent?.ClientRectangle.Contains(overflow.Bounds) != true ||
+                overflow.ContextMenuStrip is not { } menu ||
+                menu.Name != "TabsOverflowMenu")
+                throw new InvalidOperationException("Extra tabs did not produce an accessible overflow picker.");
+
+            var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void RecordOpened(object? sender, EventArgs args) => opened.TrySetResult();
+            menu.Opened += RecordOpened;
+            try
+            {
+                overflow.PerformClick();
+                await opened.Task.WaitAsync(cancellation);
+                var hiddenOption = menu.Items.OfType<ToolStripMenuItem>()
+                    .SingleOrDefault(item => item.Available && item.Enabled &&
+                        string.Equals(item.Text, hidden.DocumentTitle, StringComparison.Ordinal));
+                if (!menu.Visible || hiddenOption is null)
+                    throw new InvalidOperationException("The overflow picker did not list a hidden tab.");
+                hiddenOption.PerformClick();
+                if (window.CurrentCore != hidden || window.BrowserWindowCount != 1 ||
+                    window.BrowserTabCount != originalCount + extraTabs.Count)
+                    throw new InvalidOperationException("Selecting a hidden tab changed the app window or lost tabs.");
+            }
+            finally
+            {
+                menu.Opened -= RecordOpened;
+                if (menu.Visible)
+                    menu.Close();
+            }
+        }
+        finally
+        {
+            foreach (var tab in extraTabs.AsEnumerable().Reverse())
+                window.CloseTab(tab);
+            window.SelectTab(television);
+        }
+
+        if (window.BrowserTabCount != originalCount || window.CurrentCore != television)
+            throw new InvalidOperationException("Closing overflow fixtures did not restore the narrow window.");
     }
 
     private static void ArrangeWindow(PreviewWindow window, int desiredWidth, int desiredHeight)
     {
         var area = Screen.FromControl(window).WorkingArea;
-        int width = Math.Min(desiredWidth, area.Width - 24);
-        int height = Math.Min(desiredHeight, area.Height - 24);
+        var scale = window.DeviceDpi / 96.0;
+        int width = Math.Min((int)Math.Round(desiredWidth * scale), area.Width - 24);
+        int height = Math.Min((int)Math.Round(desiredHeight * scale), area.Height - 24);
         window.Bounds = new Rectangle(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height);
         window.PerformLayout();
     }
@@ -456,6 +758,10 @@ internal sealed class SmokeTest : IDisposable
                             authenticated = header[14..].Trim() == ExpectedAuthentication;
                     }
 
+                    var overflowTitle = path.StartsWith(OverflowPathPrefix, StringComparison.Ordinal) &&
+                        int.TryParse(path.AsSpan(OverflowPathPrefix.Length), out var ordinal) && ordinal is >= 1 and <= 8
+                        ? $"布局验证 {ordinal}"
+                        : null;
                     var extra = "";
                     string body;
                     string status;
@@ -464,7 +770,8 @@ internal sealed class SmokeTest : IDisposable
                         case "/workbench" when authenticated:
                             Interlocked.Exchange(ref _workbenchAuthenticated, 1);
                             status = "200 OK";
-                            body = $"<h1 id='workbench'>任务管理系统</h1><a id='dashboard' href='{Address("localhost", "/dashboard")}' target='_blank' rel='noopener'>导航看板</a>";
+                            body = $"<h1 id='workbench'>任务管理系统</h1><a id='dashboard' href='{Address("localhost", "/dashboard")}' target='_blank' rel='noopener'>导航看板</a>" +
+                                $" <a id='dashboard-direct' href='{Address("localhost", "/dashboard")}'>普通链接</a>";
                             break;
                         case "/workbench":
                             Interlocked.Increment(ref _workbenchChallenges);
@@ -481,9 +788,22 @@ internal sealed class SmokeTest : IDisposable
                             status = "200 OK";
                             body = "<h1 id='main-video'>TVB 翡翠台</h1><a id='next' href='/live/next'>验证站内返回</a>";
                             break;
+                        case "/live/player-error":
+                            status = "200 OK";
+                            body = "<h1 id='player-error'>TVB 翡翠台</h1><p>MP02-0005_edge159.0.0.0_W2026_BLOCKS_TRACKERS-googletag</p>";
+                            break;
+                        case "/live/redirect":
+                            status = "302 Found";
+                            extra = $"Location: {Address("localhost", "/dashboard")}\r\n";
+                            body = "";
+                            break;
                         case "/live/next":
                             status = "200 OK";
-                            body = "<h1 id='next-video'>站内页面</h1>";
+                            body = "<h1 id='next-video'>站内页面</h1><p>MP02-0005_edge159.0.0.0_W2026_BLOCKS_TRACKERS-googletag</p>";
+                            break;
+                        case string _ when overflowTitle is not null:
+                            status = "200 OK";
+                            body = $"<h1 id='overflow-page'>{overflowTitle}</h1>";
                             break;
                         default:
                             status = "404 Not Found";
@@ -491,12 +811,12 @@ internal sealed class SmokeTest : IDisposable
                             break;
                     }
 
-                    var title = path switch
+                    var title = overflowTitle ?? (path switch
                     {
                         "/workbench" => "任务管理系统",
                         "/dashboard" => "导航看板",
                         _ => "TVB 翡翠台"
-                    };
+                    });
                     var document = Encoding.UTF8.GetBytes("""
                         <!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
                         *{box-sizing:border-box}body{margin:0;background:#10151c;color:#edf1f5;font:16px 'Segoe UI','Microsoft YaHei UI',sans-serif}
