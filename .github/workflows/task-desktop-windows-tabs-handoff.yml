@@ -1,0 +1,33 @@
+name: Save verified Windows 3.1.9 screenshots
+on:
+  push:
+    branches: [codex/validate-task-windows-tabs-3.1.9]
+    paths: ['.github/workflows/task-desktop-windows-tabs-handoff.yml']
+permissions:
+  actions: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch the original verified installer and screenshots
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Titanyung-Task-WebView2-Preview-windows-x64
+          github-token: ${{ github.token }}
+          run-id: 49225516576
+          path: ${{ runner.temp }}/verified-319
+      - name: Confirm the screenshots belong to the verified package
+        working-directory: ${{ runner.temp }}/verified-319
+        run: |
+          printf '%s  %s\n' ad820f6b3f9a61be46f9febb05704a13a9ad9522d3bdffc683341468bf049905 Titanyung-Task-WebView2-Preview-Setup-3.1.9-windows-x64.exe | sha256sum -c
+          test -s WebView2-preview-workbench.png
+          test -s WebView2-preview-secondary.png
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.9-verified-screenshots
+          path: |
+            ${{ runner.temp }}/verified-319/WebView2-preview-workbench.png
+            ${{ runner.temp }}/verified-319/WebView2-preview-secondary.png
+          if-no-files-found: error
+          retention-days: 3
