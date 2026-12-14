@@ -1,0 +1,108 @@
+name: Validate Windows tabs and installer
+on:
+  push:
+    branches: [codex/validate-task-windows-tabs-3.1.9]
+    paths:
+      - '.github/workflows/task-desktop-windows-tabs-validation.yml'
+      - 'release/task-desktop/webview2-preview/**'
+permissions:
+  contents: read
+  actions: read
+env:
+  PREVIEW_VERSION: '3.1.9'
+  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.9-windows-x64.exe
+jobs:
+  windows-installer:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      setup_sha256: ${{ steps.build.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the preview source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Publish the self-contained Windows x64 app
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $app = Join-Path $layout 'app'
+          $icon = 'release/task-desktop/webview2-preview/app/Task.ico'
+          if ((Get-FileHash -LiteralPath $icon).Hash.ToLowerInvariant() -ne 'b5d81c93892f9cceb990beb5088afafd87e3d808197f67d4c5347e5e6299cbec') {
+            throw 'The application icon differs from the original Windows task application'
+          }
+          dotnet publish release/task-desktop/webview2-preview/app/TaskWebView2Preview.csproj -c Release -r win-x64 --self-contained true -o $app -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath (Join-Path $app 'TaskWebView2Preview.exe'))) { throw 'Published app executable is missing' }
+      - name: Obtain and verify the official WebView2 offline runtime installer
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $redist = Join-Path $layout 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile $redist -TimeoutSec 180
+          $signature = Get-AuthenticodeSignature -LiteralPath $redist
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation(?:,|$)') {
+            throw 'Expected the authentic Microsoft WebView2 Evergreen x64 redistributable'
+          }
+          Write-Output "Verified Microsoft runtime installer SHA-256 $((Get-FileHash -LiteralPath $redist).Hash)"
+      - name: Build the full NSIS installer
+        id: build
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $app = Join-Path $layout 'app'
+          $redist = Join-Path $layout 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          $deliverables = Join-Path $layout 'deliverables'
+          New-Item -ItemType Directory -Path $deliverables | Out-Null
+          $setup = Join-Path $deliverables $env:PREVIEW_SETUP_NAME
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler /WX /V3 /INPUTCHARSET UTF8 "/DAPP_SOURCE_DIR=$app" "/DWEBVIEW2_RUNTIME_INSTALLER=$redist" "/DOUTPUT_FILE=$setup" "/DAPP_VERSION=$env:PREVIEW_VERSION" release/task-desktop/webview2-preview/installer/installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $(Split-Path -Leaf $setup)" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
+          "sha256=$digest" | Add-Content $env:GITHUB_OUTPUT
+          Write-Output "SETUP_SHA256 $digest $((Get-Item -LiteralPath $setup).Length)"
+      - name: Validate tabs, isolated windows, installation and upgrades
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $deliverables = Join-Path $layout 'deliverables'
+          $setup = Join-Path $deliverables $env:PREVIEW_SETUP_NAME
+          $previousInstallers = @(
+            @{
+              Version = '3.1.7'
+              Name = 'Titanyung-Task-WebView2-Preview-Setup-3.1.7-windows-x64.exe'
+              Commit = 'ab1ee0019d10d91f6abf8570d8c51f4bed210d26'
+              Sha256 = '6a5668aa291092de2e06f2843d55baa4179ed706ca3bb9116a07368dfc576c8e'
+            },
+            @{
+              Version = '3.1.8'
+              Name = 'Titanyung-Task-Guest-Test-3.1.8-windows-x64.exe'
+              Commit = '184de9a84257bd0819b2ae5e5d707d40be96d82b'
+              Sha256 = '7341d6c2d044ba7ae0e4ce38b554c1115f739eae61dbf9dce0b559d7e730e7e0'
+            }
+          )
+          $previousSetups = foreach ($installer in $previousInstallers) {
+            $previous = Join-Path $layout $installer.Name
+            Invoke-WebRequest -Uri "https://media.githubusercontent.com/media/titanyung/titanyung-infrastructure/$($installer.Commit)/$($installer.Name)" -OutFile $previous -TimeoutSec 180
+            if ((Get-FileHash -LiteralPath $previous).Hash.ToLowerInvariant() -ne $installer.Sha256) {
+              throw "The installer differs from the distributed $($installer.Version) package"
+            }
+            $previous
+          }
+          $env:TASK_WEBVIEW2_SMOKE_CAPTURE_DIR = $deliverables
+          ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup -PreviousSetup $previousSetups -PreviousVersion $previousInstallers.Version -ExpectedVersion $env:PREVIEW_VERSION
+          foreach ($name in @('WebView2-preview-workbench.png', 'WebView2-preview-secondary.png')) {
+            if ((Get-Item -LiteralPath (Join-Path $deliverables $name)).Length -lt 1024) { throw "Missing visual verification $name" }
+          }
+      - name: Archive the verified installer and Windows screenshots
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Titanyung-Task-WebView2-Preview-windows-x64
+          path: ${{ runner.temp }}/TaskWebView2Preview/deliverables/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

@@ -1,12 +1,17 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Setup,
-    [string]$PreviousSetup,
-    [string]$ExpectedVersion
+    [string[]]$PreviousSetup = @(),
+    [string]$ExpectedVersion,
+    [string[]]$PreviousVersion = @('3.1.6')
 )
 
 $ErrorActionPreference = 'Stop'
 $Setup = (Resolve-Path -LiteralPath $Setup).Path
+if ($PreviousSetup.Count -gt 0 -and $PreviousSetup.Count -ne $PreviousVersion.Count) {
+    throw 'Supply one expected previous version for each previous installer.'
+}
+$PreviousSetup = @($PreviousSetup | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
 $previewName = 'Titanyung Task WebView2 Preview'
 $installDir = Join-Path $env:LOCALAPPDATA "Programs/$previewName"
 $profilePath = Join-Path $env:LOCALAPPDATA "$previewName/WebView2Profile"
@@ -233,7 +238,14 @@ try {
     }
 }
 if (-not $smoke.passed -or -not $smoke.runtimeVersion) { throw 'Installed app smoke test did not pass' }
-foreach ($check in @('controlInitialized', 'secureOrigin', 'workbenchAuthentication', 'linksOpenInNewWindow', 'scriptPopupOpensInNewWindow', 'nativeBackNavigation', 'reloadNavigation', 'televisionFromDashboard', 'jadeAddressFromDashboard', 'televisionTrackingProfileIsolated', 'brandingRestored', 'workbenchWindowPreserved', 'narrowChromeFits')) {
+foreach ($check in @(
+    'controlInitialized', 'secureOrigin', 'workbenchAuthentication',
+    'linksOpenInNewTab', 'scriptPopupOpensInNewTab', 'directLinkOpensInNewTab',
+    'nativeBackNavigation', 'reloadNavigation', 'televisionFromDashboard',
+    'jadeAddressFromDashboard', 'televisionTrackingProfileIsolated', 'jadeGuestRetryIsolated',
+    'brandingRestored', 'workbenchTabPreserved', 'narrowChromeFits',
+    'isolatedWindowDataSeparated', 'isolatedWindowTabsStayLocal'
+)) {
     if ($smoke.checks.$check -ne $true) { throw "Missing installed app check $check" }
 }
 
@@ -272,9 +284,10 @@ if ((Get-FileHash -LiteralPath $profileMarker).Hash -ne $profileHash) { throw 'R
 Remove-PreviewAndWait
 if ((Get-FileHash -LiteralPath $profileMarker).Hash -ne $profileHash) { throw 'Uninstall changed the app profile marker' }
 
-if ($PreviousSetup) {
-    Invoke-CheckedProcess (Resolve-Path -LiteralPath $PreviousSetup).Path '/S' 180000
-    Assert-Version '3.1.6'
+for ($index = 0; $index -lt $PreviousSetup.Count; $index++) {
+    $upgradeFrom = $PreviousVersion[$index]
+    Invoke-CheckedProcess $PreviousSetup[$index] '/S' 180000
+    Assert-Version $upgradeFrom
     Assert-Shortcut $desktopLink $app
     Assert-Shortcut $startLink $app
     Assert-Shortcut $removeLink $uninstaller
@@ -314,7 +327,7 @@ internal static class Fixture
         $workbenchWindow = Wait-PreviewWindow $workbench
         $secondWindow = [IntPtr]::Zero
         if (Open-DashboardWindow $workbench $workbenchWindow) {
-            Write-Output 'VERIFIED Previous 3.1.6 workbench and its dashboard popup have distinct native windows in one process'
+            Write-Output "VERIFIED Previous $upgradeFrom workbench and its dashboard popup have distinct native windows in one process"
         } else {
             $secondInstance = Start-Process -FilePath $app -PassThru
             $secondWindow = Wait-PreviewWindow $secondInstance
@@ -335,7 +348,7 @@ internal static class Fixture
             if ($secondInstance.HasExited -or [PreviewInstallTestWindows]::List($secondInstance.Id).Count -ne 0) {
                 throw 'The second preview was expected to be running with a hidden native window'
             }
-            Write-Output 'VERIFIED Two separate installed 3.1.6 instances are running, with one native window hidden'
+            Write-Output "VERIFIED Two separate installed $upgradeFrom instances are running, with one native window hidden"
         }
         Invoke-CheckedProcess $Setup '/S' 180000
         foreach ($process in $previousProcesses) {
@@ -371,7 +384,7 @@ internal static class Fixture
         Stop-TestProcess $unrelatedProcess
         Remove-Item -LiteralPath $unrelatedDirectory -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Write-Output 'VERIFIED Upgrade from 3.1.6 and uninstall closed only the running preview, with shortcuts and WebView2 profile checked'
+    Write-Output "VERIFIED Upgrade from $upgradeFrom and uninstall closed only the running preview, with shortcuts and WebView2 profile checked"
 }
 
 $fixtureLink = Join-Path $env:RUNNER_TEMP 'unowned-task-shortcut.lnk'

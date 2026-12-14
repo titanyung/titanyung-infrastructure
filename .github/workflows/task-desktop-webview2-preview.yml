@@ -9,8 +9,8 @@ permissions:
   contents: read
   actions: read
 env:
-  PREVIEW_VERSION: '3.1.7'
-  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.7-windows-x64.exe
+  PREVIEW_VERSION: '3.1.9'
+  PREVIEW_SETUP_NAME: Titanyung-Task-WebView2-Preview-Setup-3.1.9-windows-x64.exe
 jobs:
   windows-installer:
     runs-on: windows-2025
@@ -66,19 +66,35 @@ jobs:
           "$digest  $(Split-Path -Leaf $setup)" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
           "sha256=$digest" | Add-Content $env:GITHUB_OUTPUT
           Write-Output "SETUP_SHA256 $digest $((Get-Item -LiteralPath $setup).Length)"
-      - name: Validate layout, separate windows, installation and upgrade
+      - name: Validate tabs, isolated windows, installation and upgrades
         run: |
           $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
           $deliverables = Join-Path $layout 'deliverables'
           $setup = Join-Path $deliverables $env:PREVIEW_SETUP_NAME
-          $previousName = 'Titanyung-Task-WebView2-Preview-Setup-3.1.6-windows-x64.exe'
-          $previousSetup = Join-Path $layout $previousName
-          Invoke-WebRequest -Uri "https://media.githubusercontent.com/media/titanyung/titanyung-infrastructure/2ba2e683ff75d7917cffea82c2addb05baf50ada/$previousName" -OutFile $previousSetup -TimeoutSec 180
-          if ((Get-FileHash -LiteralPath $previousSetup).Hash.ToLowerInvariant() -ne '9476c51dbbebcfee6c6101c63368f8c3b3a09ef44f0501ff534c10913a641c53') {
-            throw 'The previous installer differs from the distributed 3.1.6 release'
+          $previousInstallers = @(
+            @{
+              Version = '3.1.7'
+              Name = 'Titanyung-Task-WebView2-Preview-Setup-3.1.7-windows-x64.exe'
+              Commit = 'ab1ee0019d10d91f6abf8570d8c51f4bed210d26'
+              Sha256 = '6a5668aa291092de2e06f2843d55baa4179ed706ca3bb9116a07368dfc576c8e'
+            },
+            @{
+              Version = '3.1.8'
+              Name = 'Titanyung-Task-Guest-Test-3.1.8-windows-x64.exe'
+              Commit = '184de9a84257bd0819b2ae5e5d707d40be96d82b'
+              Sha256 = '7341d6c2d044ba7ae0e4ce38b554c1115f739eae61dbf9dce0b559d7e730e7e0'
+            }
+          )
+          $previousSetups = foreach ($installer in $previousInstallers) {
+            $previous = Join-Path $layout $installer.Name
+            Invoke-WebRequest -Uri "https://media.githubusercontent.com/media/titanyung/titanyung-infrastructure/$($installer.Commit)/$($installer.Name)" -OutFile $previous -TimeoutSec 180
+            if ((Get-FileHash -LiteralPath $previous).Hash.ToLowerInvariant() -ne $installer.Sha256) {
+              throw "The installer differs from the distributed $($installer.Version) package"
+            }
+            $previous
           }
           $env:TASK_WEBVIEW2_SMOKE_CAPTURE_DIR = $deliverables
-          ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup -PreviousSetup $previousSetup -ExpectedVersion $env:PREVIEW_VERSION
+          ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup -PreviousSetup $previousSetups -PreviousVersion $previousInstallers.Version -ExpectedVersion $env:PREVIEW_VERSION
           foreach ($name in @('WebView2-preview-workbench.png', 'WebView2-preview-secondary.png')) {
             if ((Get-Item -LiteralPath (Join-Path $deliverables $name)).Length -lt 1024) { throw "Missing visual verification $name" }
           }
@@ -113,7 +129,7 @@ jobs:
           $secondary = Join-Path $deliverables 'WebView2-preview-secondary.png'
           $notes = Join-Path $deliverables 'draft-notes.md'
           @(
-            '任务管理系统 Windows x64。myTV SUPER 使用独立的 WebView2 播放资料，跟踪防护设为「基本」。'
+            '任务管理系统 Windows x64，支持标签页切换和独立窗口。myTV SUPER 使用独立的 WebView2 播放资料，跟踪防护设为「基本」。'
             ''
             '可直接升级先前的 WebView2 预览，保留已有浏览资料。内含 .NET 和 WebView2 离线运行时。'
             ''

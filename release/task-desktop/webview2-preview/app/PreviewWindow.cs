@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -6,68 +8,84 @@ namespace Titanyung.WebView2Preview;
 internal sealed class PreviewWindow : Form
 {
     private const string Workbench = "https://task.titanyung.top/";
-    private const string JadeLive = "https://mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
+    private const string JadeLive = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
     private const string MyTvProfile = "MyTvSuper";
-    private readonly PreviewWindow _workspace;
+    private readonly BrowserSession _session;
     private readonly SmokeTest? _smoke;
-    private readonly string _defaultPageTitle;
-    private readonly bool _usesMyTvProfile;
-    private readonly WebView2 _view;
+    private readonly string _profilePath;
+    private readonly bool _isolated;
     private readonly Panel _contentHost;
     private readonly NavigationChrome _chrome;
-    private readonly List<PreviewWindow> _secondaryWindows = [];
+    private readonly PageTabs _tabStrip;
+    private readonly List<BrowserTab> _tabs = [];
+    private readonly BrowserTab _workbench;
+    private BrowserTab _active;
     private CoreWebView2Environment? _environment;
-    private PreviewWindow? _lastOpenedWindow;
-    private string _status = "正在初始化 WebView2…";
-    private ulong _navigationId;
-    private bool _ready;
     private bool _closing;
-    private bool _endSession;
 
-    public PreviewWindow(SmokeTest? smoke = null) : this(null, smoke, PreviewTheme.AppName)
+    private enum BrowserProfile { Default, MyTv, MyTvGuest }
+
+    private sealed class BrowserTab(BrowserProfile profile, BrowserTab? opener)
     {
-        Shown += async (_, _) => await StartAsync();
+        public BrowserProfile Profile { get; } = profile;
+        public BrowserTab? Opener { get; set; } = opener;
+        public WebView2 View { get; } = new()
+        {
+            Name = "EmbeddedWebView",
+            Dock = DockStyle.Fill,
+            DefaultBackgroundColor = PreviewTheme.Window,
+            Visible = false
+        };
+        public PageTabs.PageTabButton Button { get; set; } = null!;
+        public CoreWebView2? Core => Closed ? null : View.CoreWebView2;
+        public CancellationTokenSource? JadePlaybackWatch { get; set; }
+        public string Status { get; set; } = "正在初始化 WebView2…";
+        public ulong NavigationId { get; set; }
+        public bool JadeTrackerBlocked { get; set; }
+        public bool Closed { get; set; }
     }
 
-    private PreviewWindow(PreviewWindow? workspace, SmokeTest? smoke, string pageTitle, bool usesMyTvProfile = false)
+    internal PreviewWindow(BrowserSession session, SmokeTest? smoke, string profilePath, bool isolated)
     {
-        _workspace = workspace ?? this;
+        _session = session;
         _smoke = smoke;
-        _defaultPageTitle = pageTitle;
-        _usesMyTvProfile = usesMyTvProfile;
-        Text = IsWorkspace ? PreviewTheme.AppName : $"{pageTitle} · {PreviewTheme.AppName}";
+        _profilePath = profilePath;
+        _isolated = isolated;
+        Text = PreviewTheme.AppName;
         Icon = PreviewTheme.WindowIcon;
-        Name = IsWorkspace ? "TaskWorkbenchWindow" : "TaskBrowserWindow";
+        Name = isolated ? "TaskIsolatedWindow" : "TaskWorkbenchWindow";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(1160, 736);
         MinimumSize = new Size(620, 450);
         ShowInTaskbar = smoke is null;
 
-        _view = new WebView2
-        {
-            Name = "EmbeddedWebView",
-            Dock = DockStyle.Fill,
-            DefaultBackgroundColor = PreviewTheme.Window
-        };
         _contentHost = new Panel
         {
             Name = "WebContent",
             Dock = DockStyle.Fill,
             BackColor = PreviewTheme.Window
         };
-        _contentHost.Controls.Add(_view);
-        _chrome = new NavigationChrome(GoBack, GoForward, Reload);
+        _chrome = new NavigationChrome(GoBack, GoForward, Reload, OpenJadeGuestAsync, OpenIsolatedWindow);
+        _tabStrip = new PageTabs();
         Controls.Add(_contentHost);
         Controls.Add(_chrome);
+        Controls.Add(_tabStrip);
+
+        _workbench = AddTab(BrowserProfile.Default, null);
+        _active = _workbench;
+        _active.View.Visible = true;
+        _tabStrip.SelectTab(_active.Button);
         UpdateChrome();
+        Shown += async (_, _) => await StartAsync();
     }
 
-    private bool IsWorkspace => _workspace == this;
-    internal CoreWebView2? CurrentCore => _view.CoreWebView2;
-    internal PreviewWindow? LastOpenedWindow => _lastOpenedWindow;
-    internal int BrowserWindowCount => 1 + _workspace._secondaryWindows.Count;
-    internal int NavigationChromeHeight => _chrome.Height;
+    internal CoreWebView2? CurrentCore => _active.Core;
+    internal CoreWebView2? LastOpenedTab { get; private set; }
+    internal PreviewWindow? LastIsolatedWindow { get; private set; }
+    internal int BrowserTabCount => _tabs.Count;
+    internal int BrowserWindowCount => _session.Count;
+    internal int NavigationChromeHeight => _chrome.Height + _tabStrip.Height;
     internal int NavigationButtonCount => _chrome.NavigationButtonCount;
     internal Rectangle ActiveContentBounds => _contentHost.Bounds;
 
@@ -85,7 +103,9 @@ internal sealed class PreviewWindow : Form
             return;
         _chrome.ApplyPalette();
         _contentHost.BackColor = PreviewTheme.Window;
-        _view.DefaultBackgroundColor = PreviewTheme.Window;
+        _tabStrip.ApplyPalette();
+        foreach (var tab in _tabs)
+            tab.View.DefaultBackgroundColor = PreviewTheme.Window;
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -94,131 +114,148 @@ internal sealed class PreviewWindow : Form
         if (e.Cancel)
             return;
 
-        if (IsWorkspace && !_endSession && e.CloseReason == CloseReason.UserClosing &&
-            _secondaryWindows.Count > 0)
-        {
-            e.Cancel = true;
-            Hide();
-            return;
-        }
-
         _closing = true;
-        if (IsWorkspace)
+        foreach (var tab in _tabs)
         {
-            foreach (var window in _secondaryWindows.ToArray())
-                window.Close();
+            tab.Closed = true;
+            StopJadePlaybackWatch(tab);
         }
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        switch (keyData)
-        {
-            case Keys.Alt | Keys.Left:
-                GoBack();
-                return true;
-            case Keys.Alt | Keys.Right:
-                GoForward();
-                return true;
-            case Keys.F5:
-            case Keys.Control | Keys.R:
-                Reload();
-                return true;
-            case Keys.Alt | Keys.Home:
-                OpenWorkbench();
-                return true;
-            case Keys.Control | Keys.W when !IsWorkspace:
-                Close();
-                return true;
-            default:
-                return base.ProcessCmdKey(ref msg, keyData);
-        }
+        if (CommandForKey(keyData) is not { } command)
+            return base.ProcessCmdKey(ref msg, keyData);
+        command();
+        return true;
     }
+
+    private Action? CommandForKey(Keys key) => key switch
+    {
+        Keys.Alt | Keys.Left => GoBack,
+        Keys.Alt | Keys.Right => GoForward,
+        Keys.F5 or (Keys.Control | Keys.R) => Reload,
+        Keys.Alt | Keys.Home => OpenWorkbench,
+        Keys.Control | Keys.W when _active != _workbench => () => CloseTab(_active),
+        Keys.Control | Keys.Tab => () => CycleTabs(1),
+        Keys.Control | Keys.Shift | Keys.Tab => () => CycleTabs(-1),
+        Keys.Control | Keys.Shift | Keys.N => OpenIsolatedWindow,
+        _ => null
+    };
 
     private async Task StartAsync()
     {
         try
         {
-            var profile = _smoke?.ProfilePath ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Titanyung Task WebView2 Preview",
-                "WebView2Profile");
-            Directory.CreateDirectory(profile);
             var options = new CoreWebView2EnvironmentOptions { ReleaseChannels = CoreWebView2ReleaseChannels.Stable };
-            var environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
-            if (_closing)
+            var environment = await CoreWebView2Environment.CreateAsync(null, _profilePath, options);
+            if (_closing || IsDisposed)
                 return;
 
-            var core = await InitializeBrowserAsync(environment);
+            if (_isolated)
+            {
+                if (!PathsMatch(environment.UserDataFolder, _profilePath))
+                    throw new InvalidOperationException("WebView2 did not use the isolated window's data folder.");
+                environment.BrowserProcessExited += (_, _) =>
+                {
+                    if (_closing)
+                        DeleteIsolatedData();
+                };
+            }
+
+            _environment = environment;
+            var core = await InitializeBrowserAsync(_workbench, environment);
+            _chrome.EnableIsolatedWindow();
             core.Navigate(_smoke?.WorkbenchAddress ?? Workbench);
-            if (_smoke is not null)
+            if (_smoke is not null && !_isolated)
             {
                 await _smoke.RunAsync(this, environment.BrowserVersionString);
-                EndSession();
+                _session.CloseWindows();
             }
         }
         catch (Exception exception)
         {
             if (_closing || IsDisposed)
                 return;
-            if (_smoke is not null)
+            if (_smoke is not null && !_isolated)
             {
                 _smoke.Report.Error = SmokeReport.ErrorName(exception);
-                EndSession();
+                _session.CloseWindows();
                 return;
             }
 
-            SetStatus(exception is WebView2RuntimeNotFoundException
+            SetStatus(_workbench, exception is WebView2RuntimeNotFoundException
                 ? "找不到 WebView2 Runtime。请安装 Evergreen Runtime 后重新启动。"
-                : "无法启动 WebView2。请重新打开预览版。");
+                : "无法启动 WebView2。请重新打开任务管理系统。");
         }
     }
 
-    private async Task<CoreWebView2> InitializeBrowserAsync(CoreWebView2Environment environment)
+    private static bool PathsMatch(string first, string second) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(first)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)), StringComparison.OrdinalIgnoreCase);
+
+    private void DeleteIsolatedData()
     {
-        _environment = environment;
+        try { Directory.Delete(_profilePath, recursive: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private async Task<CoreWebView2> InitializeBrowserAsync(BrowserTab tab, CoreWebView2Environment environment)
+    {
         CoreWebView2ControllerOptions? options = null;
-        if (_usesMyTvProfile)
+        if (tab.Profile != BrowserProfile.Default)
         {
             options = environment.CreateCoreWebView2ControllerOptions();
-            options.ProfileName = MyTvProfile;
+            var guest = tab.Profile == BrowserProfile.MyTvGuest;
+            options.ProfileName = guest ? MyTvProfile + "Guest" : MyTvProfile;
+            options.IsInPrivateModeEnabled = guest;
         }
-        await _view.EnsureCoreWebView2Async(environment, options);
-        if (_closing || IsDisposed)
+        await tab.View.EnsureCoreWebView2Async(environment, options);
+        if (_closing || tab.Closed)
             throw new OperationCanceledException();
 
-        var core = CurrentCore!;
+        var core = tab.View.CoreWebView2!;
         // The Basic level lets the player use the Google tag's storage in this profile.
-        if (_usesMyTvProfile)
+        if (tab.Profile != BrowserProfile.Default)
             core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Basic;
-        ConfigureBrowser(core);
-        _ready = true;
+        ConfigureBrowser(tab, core);
+        if (tab.Profile == BrowserProfile.Default)
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(DashboardLinkScript());
+        if (_closing || tab.Closed)
+            throw new OperationCanceledException();
+
         UpdateChrome();
         return core;
     }
 
-    private void ConfigureBrowser(CoreWebView2 core)
+    private void ConfigureBrowser(BrowserTab tab, CoreWebView2 core)
     {
         core.Settings.IsWebMessageEnabled = false;
         core.Settings.AreHostObjectsAllowed = false;
         core.NavigationStarting += (_, args) =>
         {
-            if (!IsAllowedNavigation(args.Uri))
+            if (!IsAllowedNavigation(args.Uri) || tab.Closed)
             {
                 args.Cancel = true;
                 return;
             }
             var jade = args.IsUserInitiated && !args.IsRedirected ? DashboardJadeAddress(core.Source, args.Uri) : null;
-            var useMyTvProfile = UsesMyTvProfile(args.Uri);
-            if (jade is not null || useMyTvProfile != _usesMyTvProfile)
+            var profile = ProfileForNavigation(args.Uri, tab.Profile);
+            if (jade is not null || profile != tab.Profile)
             {
                 args.Cancel = true;
+                if (tab.Profile == BrowserProfile.MyTvGuest && (args.IsRedirected || !args.IsUserInitiated))
+                {
+                    SetStatus(tab, "站外跳转已停止。");
+                    return;
+                }
                 var destination = jade ?? args.Uri;
-                _ = OpenSecondaryWindowAsync(popup => popup.Navigate(destination), useMyTvProfile);
+                _ = OpenTabAsync(tab, profile, popup => popup.Navigate(destination));
                 return;
             }
-            _navigationId = args.NavigationId;
-            SetStatus("正在加载…");
+            StopJadePlaybackWatch(tab);
+            tab.NavigationId = args.NavigationId;
+            SetStatus(tab, "正在加载…");
         };
         core.FrameNavigationStarting += (_, args) =>
         {
@@ -226,21 +263,66 @@ internal sealed class PreviewWindow : Form
                 args.Cancel = true;
         };
         core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
-        core.SourceChanged += (_, _) => UpdateChrome();
-        core.HistoryChanged += (_, _) => UpdateChrome();
+        core.SourceChanged += (_, args) =>
+        {
+            UpdateTab(tab);
+            if (!args.IsNewDocument)
+                WatchJadePlayback(tab, core);
+        };
+        core.HistoryChanged += (_, _) => UpdateTab(tab);
         core.NavigationCompleted += (_, args) =>
         {
-            if (args.NavigationId != _navigationId)
+            if (args.NavigationId != tab.NavigationId || tab.Closed)
                 return;
-            SetStatus(args.IsSuccess || args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled
+            SetStatus(tab, args.IsSuccess || args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled
                 ? ""
                 : "网页加载失败，可刷新重试。");
+            if (args.IsSuccess)
+                WatchJadePlayback(tab, core);
         };
-        core.DocumentTitleChanged += (_, _) => UpdateChrome();
-        core.NewWindowRequested += (_, args) => OpenPopupAsync(args);
-        core.WindowCloseRequested += (_, _) => { if (!IsWorkspace) Close(); };
-        core.BasicAuthenticationRequested += (_, args) => AuthenticateAsync(args);
+        core.DocumentTitleChanged += (_, _) => UpdateTab(tab);
+        core.NewWindowRequested += (_, args) => OpenPopupAsync(tab, core, args);
+        core.WindowCloseRequested += (_, _) =>
+        {
+            if (!_closing && !tab.Closed && tab != _workbench)
+                BeginInvoke(() => CloseTab(tab));
+        };
+        core.BasicAuthenticationRequested += (_, args) => AuthenticateAsync(tab, args);
         _smoke?.ConfigureFixtureControl(core);
+    }
+
+    private string DashboardLinkScript()
+    {
+        var scopes = _smoke is null
+            ? new[] { Workbench, "https://nav.titanyung.top/" }
+            : new[] { _smoke.WorkbenchAddress, _smoke.DashboardAddress };
+        return $$"""
+            (() => {
+              if (window !== window.top) return;
+              const scopes = {{JsonSerializer.Serialize(scopes)}}.map(value => new URL(value));
+              if (!scopes.some(scope => scope.origin === location.origin &&
+                  (scope.pathname === "/" || scope.pathname === location.pathname))) return;
+              window.addEventListener("click", event => {
+                if (!event.isTrusted || event.defaultPrevented || event.button !== 0 ||
+                    event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+                const link = event.composedPath().find(node =>
+                  node instanceof HTMLAnchorElement || node instanceof HTMLAreaElement);
+                if (!link?.hasAttribute("href") || link.hasAttribute("download")) return;
+                const target = link.target || document.querySelector("base[target]")?.target || "_self";
+                if (target.toLowerCase() !== "_self") return;
+                const url = new URL(link.href, document.baseURI);
+                if (!["https:", "http:"].includes(url.protocol) || url.username || url.password ||
+                    url.href.split("#")[0] === location.href.split("#")[0]) return;
+                const original = link.getAttribute("target");
+                link.target = "_blank";
+                setTimeout(() => {
+                  if (link.target !== "_blank") return;
+                  if (original === null) link.removeAttribute("target");
+                  else link.target = original;
+                }, 0);
+              });
+            })();
+            """;
     }
 
     private static bool TryWebAddress(string address, out Uri? uri) =>
@@ -258,15 +340,87 @@ internal sealed class PreviewWindow : Form
         address == "about:blank" ||
         (TryWebAddress(address, out var uri) && (_smoke is null || _smoke.IsFixtureUri(uri!)));
 
-    private bool UsesMyTvProfile(string address)
+    private BrowserProfile ProfileForNavigation(string address, BrowserProfile sourceProfile)
     {
         if (address == "about:blank")
-            return _usesMyTvProfile;
-        if (_smoke is not null)
-            return _smoke.IsTelevisionAddress(address);
-        return Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+            return sourceProfile;
+        var isMyTv = _smoke?.IsTelevisionAddress(address) ??
+            (Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
             uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
-            (uri.Host == "mytvsuper.com" || uri.Host.EndsWith(".mytvsuper.com", StringComparison.Ordinal));
+            (uri.Host == "mytvsuper.com" || uri.Host.EndsWith(".mytvsuper.com", StringComparison.Ordinal)));
+        if (!isMyTv)
+            return BrowserProfile.Default;
+        return sourceProfile == BrowserProfile.MyTvGuest ? BrowserProfile.MyTvGuest : BrowserProfile.MyTv;
+    }
+
+    internal static bool IsJadeLiveAddress(string address)
+    {
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+            uri.Host is not ("mytvsuper.com" or "www.mytvsuper.com"))
+            return false;
+
+        return uri.AbsolutePath.Split('/') is ["", "tc" or "sc" or "en", "live", "81", ..];
+    }
+
+    private bool IsJadePlayback(string address) =>
+        _smoke?.IsJadePlaybackAddress(address) ?? IsJadeLiveAddress(address);
+
+    private void StopJadePlaybackWatch(BrowserTab tab)
+    {
+        tab.JadePlaybackWatch?.Cancel();
+        tab.JadePlaybackWatch = null;
+        tab.JadeTrackerBlocked = false;
+    }
+
+    private void WatchJadePlayback(BrowserTab tab, CoreWebView2 core)
+    {
+        StopJadePlaybackWatch(tab);
+        UpdateTab(tab);
+        if (_closing || tab.Closed || tab.Profile != BrowserProfile.MyTv || !IsJadePlayback(core.Source))
+            return;
+
+        var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        tab.JadePlaybackWatch = timeout;
+        _ = CheckForJadeTrackerErrorAsync(tab, core, core.Source, timeout);
+    }
+
+    private async Task CheckForJadeTrackerErrorAsync(
+        BrowserTab tab, CoreWebView2 core, string source, CancellationTokenSource timeout)
+    {
+        try
+        {
+            // The player can report this error after the page has finished loading.
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), timeout.Token);
+                var blocked = await core.ExecuteScriptAsync(
+                    "document.body?.innerText.includes('BLOCKS_TRACKERS-googletag') === true").WaitAsync(timeout.Token) == "true";
+                if (_closing || tab.Closed || timeout.IsCancellationRequested || core.Source != source)
+                    return;
+                if (blocked != tab.JadeTrackerBlocked)
+                {
+                    tab.JadeTrackerBlocked = blocked;
+                    UpdateTab(tab);
+                }
+            }
+        }
+        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or COMException) { }
+        finally
+        {
+            if (ReferenceEquals(tab.JadePlaybackWatch, timeout))
+                tab.JadePlaybackWatch = null;
+            timeout.Dispose();
+        }
+    }
+
+    private Task OpenJadeGuestAsync()
+    {
+        var opener = _active;
+        if (opener.Profile != BrowserProfile.MyTv || opener.Core is not { } core || !IsJadePlayback(core.Source))
+            return Task.CompletedTask;
+        var destination = _smoke?.TelevisionAddress ?? JadeLive;
+        return OpenTabAsync(opener, BrowserProfile.MyTvGuest, guest => guest.Navigate(destination));
     }
 
     internal static string? DashboardJadeAddress(string source, string address)
@@ -284,25 +438,28 @@ internal sealed class PreviewWindow : Form
         return path is "" or "/tc" or "/tc/home" or "/tc/live/81" or "/tc/live/81/翡翠台" ? JadeLive : null;
     }
 
-    private async void OpenPopupAsync(CoreWebView2NewWindowRequestedEventArgs args)
+    private async void OpenPopupAsync(
+        BrowserTab opener, CoreWebView2 source, CoreWebView2NewWindowRequestedEventArgs args)
     {
         args.Handled = true;
-        if (!IsAllowedNavigation(args.Uri))
+        if (opener.Closed || !IsAllowedNavigation(args.Uri))
             return;
 
-        var destination = DashboardJadeAddress(CurrentCore?.Source ?? "", args.Uri) ?? args.Uri;
-        var useMyTvProfile = UsesMyTvProfile(destination);
+        var destination = DashboardJadeAddress(source.Source, args.Uri) ?? args.Uri;
+        var profile = ProfileForNavigation(destination, opener.Profile);
+        if (opener.Profile == BrowserProfile.MyTvGuest && profile != opener.Profile && !args.IsUserInitiated)
+            return;
         var deferral = args.GetDeferral();
         try
         {
-            await OpenSecondaryWindowAsync(core =>
+            await OpenTabAsync(opener, profile, core =>
             {
                 // WebView2 requires NewWindow to share the opener's profile.
-                if (destination == args.Uri && useMyTvProfile == _usesMyTvProfile)
+                if (destination == args.Uri && profile == opener.Profile)
                     args.NewWindow = core;
                 else
                     core.Navigate(destination);
-            }, useMyTvProfile);
+            });
         }
         finally
         {
@@ -310,41 +467,63 @@ internal sealed class PreviewWindow : Form
         }
     }
 
-    private async Task OpenSecondaryWindowAsync(Action<CoreWebView2> navigate, bool useMyTvProfile)
+    private BrowserTab AddTab(BrowserProfile profile, BrowserTab? opener)
     {
-        var environment = _environment;
-        if (environment is null || _closing || _workspace._closing)
+        var tab = new BrowserTab(profile, opener);
+        tab.Button = _tabStrip.AddTab(() => SelectTab(tab), () => CloseTab(tab), opener is null);
+        _tabStrip.Rename(tab.Button, opener is null ? PreviewTheme.AppName : "网页");
+        tab.View.KeyDown += (_, e) =>
+        {
+            if (_closing || _active != tab || CommandForKey(e.KeyData) is not { } command)
+                return;
+            e.SuppressKeyPress = true;
+            // WebView2 blocks the browser process until the keyboard event returns.
+            BeginInvoke(() =>
+            {
+                if (!_closing && _active == tab)
+                    command();
+            });
+        };
+        _tabs.Add(tab);
+        _contentHost.Controls.Add(tab.View);
+        return tab;
+    }
+
+    private async Task OpenTabAsync(BrowserTab opener, BrowserProfile profile, Action<CoreWebView2> navigate)
+    {
+        if (_environment is not { } environment || _closing || opener.Closed)
             return;
 
-        PreviewWindow? popup = null;
+        BrowserTab? tab = null;
         try
         {
-            popup = ShowSecondaryWindow("网页", useMyTvProfile);
-            var core = await popup.InitializeBrowserAsync(environment);
-            if (_closing || _workspace._closing)
+            tab = AddTab(profile, opener);
+            var core = await InitializeBrowserAsync(tab, environment);
+            if (_closing || opener.Closed || tab.Closed)
                 return;
 
             navigate(core);
-            _lastOpenedWindow = popup;
-            popup.BringForward();
-            popup = null;
+            LastOpenedTab = core;
+            if (_active == opener)
+                SelectTab(tab);
+            tab = null;
         }
         catch (Exception)
         {
-            if (!_closing)
-                SetStatus("无法打开此网页。");
+            if (!_closing && !opener.Closed)
+                SetStatus(opener, "无法打开此网页。");
         }
         finally
         {
-            if (popup is not null && !popup.IsDisposed)
-                popup.Close();
+            if (tab is not null)
+                CloseTab(tab);
         }
     }
 
-    private async void AuthenticateAsync(CoreWebView2BasicAuthenticationRequestedEventArgs args)
+    private async void AuthenticateAsync(BrowserTab tab, CoreWebView2BasicAuthenticationRequestedEventArgs args)
     {
         args.Cancel = true;
-        if (_closing || !TryWebAddress(args.Uri, out var uri) || uri!.Scheme != Uri.UriSchemeHttps)
+        if (_closing || tab.Closed || !TryWebAddress(args.Uri, out var uri) || uri!.Scheme != Uri.UriSchemeHttps)
             return;
 
         var deferral = args.GetDeferral();
@@ -352,7 +531,7 @@ internal sealed class PreviewWindow : Form
         {
             // WebView2 callbacks must return before WinForms enters a modal message loop.
             await Task.Yield();
-            if (_closing || IsDisposed)
+            if (_closing || tab.Closed || IsDisposed)
                 return;
 
             if (_smoke is not null)
@@ -361,7 +540,11 @@ internal sealed class PreviewWindow : Form
                 return;
             }
 
-            BringForward();
+            SelectTab(tab);
+            if (WindowState == FormWindowState.Minimized)
+                WindowState = FormWindowState.Normal;
+            Activate();
+
             using var dialog = new AuthenticationDialog(uri!);
             if (dialog.ShowDialog(this) == DialogResult.OK)
             {
@@ -372,8 +555,8 @@ internal sealed class PreviewWindow : Form
         }
         catch (Exception)
         {
-            if (!_closing)
-                SetStatus("网页验证无法完成。");
+            if (!_closing && !tab.Closed)
+                SetStatus(tab, "网页验证无法完成。");
         }
         finally
         {
@@ -381,73 +564,81 @@ internal sealed class PreviewWindow : Form
         }
     }
 
-    internal void OpenWorkbench()
+    internal void OpenWorkbench() => SelectTab(_workbench);
+
+    internal void SelectTab(CoreWebView2 core)
     {
-        if (!_workspace._closing)
-            _workspace.BringForward();
+        if (_tabs.Find(tab => tab.Core == core) is { } tab)
+            SelectTab(tab);
     }
 
-    private PreviewWindow ShowSecondaryWindow(string title, bool useMyTvProfile = false)
+    private void SelectTab(BrowserTab tab)
     {
-        var window = new PreviewWindow(_workspace, _smoke, title, useMyTvProfile);
-        var area = Screen.FromControl(this).WorkingArea;
-        // Offset the new native window so the opener remains easy to select.
-        window.StartPosition = FormStartPosition.Manual;
-        window.ClientSize = new Size(
-            Math.Min(window.ClientSize.Width, Math.Max(600, area.Width - 70)),
-            Math.Min(window.ClientSize.Height, Math.Max(420, area.Height - 95)));
-        window.Location = new Point(
-            Math.Max(area.Left, Math.Min(Left + 26, area.Right - window.Width)),
-            Math.Max(area.Top, Math.Min(Top + 26, area.Bottom - window.Height)));
-
-        _workspace._secondaryWindows.Add(window);
-        window.FormClosed += (_, _) =>
+        if (_closing || tab.Closed)
+            return;
+        if (_active != tab)
         {
-            _workspace._secondaryWindows.Remove(window);
-            if (_lastOpenedWindow == window)
-                _lastOpenedWindow = null;
-            _workspace.EndHiddenSessionWhenIdle();
-        };
+            _active.View.Visible = false;
+            _active = tab;
+            tab.View.BringToFront();
+            tab.View.Visible = true;
+            _tabStrip.SelectTab(tab.Button);
+        }
+        UpdateChrome();
+        tab.View.Focus();
+    }
+
+    internal void CloseTab(CoreWebView2 core)
+    {
+        if (_tabs.Find(tab => tab.Core == core) is { } tab)
+            CloseTab(tab);
+    }
+
+    private void CloseTab(BrowserTab tab)
+    {
+        if (_closing || tab == _workbench || tab.Closed)
+            return;
+
+        var core = tab.Core;
+        tab.Closed = true;
+        StopJadePlaybackWatch(tab);
+        if (core is not null && LastOpenedTab == core)
+            LastOpenedTab = null;
+
+        if (_active == tab)
+            SelectTab(tab.Opener ?? _tabs[_tabs.IndexOf(tab) - 1]);
+
+        foreach (var child in _tabs.Where(child => child.Opener == tab))
+            child.Opener = tab.Opener;
+        _tabs.Remove(tab);
+        _tabStrip.RemoveTab(tab.Button);
+        tab.View.Dispose();
+    }
+
+    private void CycleTabs(int step)
+    {
+        var index = (_tabs.IndexOf(_active) + step + _tabs.Count) % _tabs.Count;
+        SelectTab(_tabs[index]);
+    }
+
+    private void OpenIsolatedWindow()
+    {
+        if (_environment is null || _closing)
+            return;
         try
         {
-            window.Show();
-            return window;
+            var window = _session.OpenWindow(this);
+            LastIsolatedWindow = window;
+            window.FormClosed += (_, _) =>
+            {
+                if (LastIsolatedWindow == window)
+                    LastIsolatedWindow = null;
+            };
         }
-        catch
+        catch (Exception)
         {
-            _workspace._secondaryWindows.Remove(window);
-            window.Dispose();
-            throw;
+            SetStatus(_active, "无法新建独立窗口。");
         }
-    }
-
-    private void BringForward()
-    {
-        if (IsDisposed || _closing)
-            return;
-        if (!Visible)
-            Show();
-        if (WindowState == FormWindowState.Minimized)
-            WindowState = FormWindowState.Normal;
-        Activate();
-    }
-
-    private void EndHiddenSessionWhenIdle()
-    {
-        if (_closing || Visible || _secondaryWindows.Count != 0)
-            return;
-
-        BeginInvoke(() =>
-        {
-            if (!_closing && !Visible && _secondaryWindows.Count == 0)
-                EndSession();
-        });
-    }
-
-    private void EndSession()
-    {
-        _endSession = true;
-        Close();
     }
 
     internal void GoBack()
@@ -464,26 +655,49 @@ internal sealed class PreviewWindow : Form
 
     internal void Reload() => CurrentCore?.Reload();
 
+    private static string TabTitle(BrowserTab tab)
+    {
+        var core = tab.Core;
+        var title = core is null ? "" : new string(core.DocumentTitle
+            .Where(character => !char.IsControl(character)).Take(72).ToArray());
+        return string.IsNullOrWhiteSpace(title)
+            ? tab.Opener is null ? PreviewTheme.AppName : "网页"
+            : title;
+    }
+
+    private void UpdateTab(BrowserTab tab)
+    {
+        if (_closing || tab.Closed)
+            return;
+        _tabStrip.Rename(tab.Button, TabTitle(tab));
+        if (_active == tab)
+            UpdateChrome();
+    }
+
     private void UpdateChrome()
     {
         if (_closing || IsDisposed)
             return;
         var core = CurrentCore;
-        _chrome.SetState(core?.CanGoBack == true, core?.CanGoForward == true, _ready);
-        var title = core is null ? "" : new string(core.DocumentTitle
-            .Where(character => !char.IsControl(character)).Take(72).ToArray());
-        if (string.IsNullOrWhiteSpace(title))
-            title = _defaultPageTitle;
+        _chrome.SetState(core?.CanGoBack == true, core?.CanGoForward == true, core is not null);
+        _chrome.SetJadeGuestRetryVisible(_active.JadeTrackerBlocked);
+        var title = TabTitle(_active);
         var origin = core is not null && TryWebAddress(core.Source, out var uri)
             ? $"{uri!.Scheme}://{DisplayHost(uri)}"
             : "";
-        _chrome.SetPage(title, origin, _status);
-        Text = IsWorkspace ? PreviewTheme.AppName : $"{title} · {PreviewTheme.AppName}";
+        var status = _active.Profile == BrowserProfile.MyTvGuest
+            ? string.IsNullOrEmpty(_active.Status) ? "访客模式" : "访客模式  ·  " + _active.Status
+            : _active.Status;
+        _chrome.SetPage(title, origin, status);
+        var appName = _isolated ? $"{PreviewTheme.AppName} · 独立窗口" : PreviewTheme.AppName;
+        Text = _active == _workbench ? appName : $"{title} · {appName}";
     }
 
-    private void SetStatus(string message)
+    private void SetStatus(BrowserTab tab, string message)
     {
-        _status = message;
-        UpdateChrome();
+        tab.Status = message;
+        if (_active == tab)
+            UpdateChrome();
     }
+
 }

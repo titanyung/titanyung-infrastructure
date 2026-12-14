@@ -7,6 +7,20 @@ internal sealed class NavigationChrome : Panel
     private readonly ChromeButton _back = new("BackButton", "返回", ChromeGlyph.Back);
     private readonly ChromeButton _forward = new("ForwardButton", "前进", ChromeGlyph.Forward);
     private readonly ChromeButton _reload = new("ReloadButton", "刷新", ChromeGlyph.Reload);
+    private readonly Button _jadeGuestRetry = new()
+    {
+        Name = "JadeGuestRetry",
+        Text = "用访客模式重试",
+        FlatStyle = FlatStyle.Flat,
+        Visible = false
+    };
+    private readonly Button _isolatedWindow = new()
+    {
+        Name = "NewIsolatedWindow",
+        Text = "新建独立窗口",
+        FlatStyle = FlatStyle.Flat,
+        Enabled = false
+    };
     private readonly Label _title = new()
     {
         Name = "PageTitle",
@@ -25,7 +39,8 @@ internal sealed class NavigationChrome : Panel
     private readonly Font _detailsFont = PreviewTheme.CreateFont(8.5f);
     private readonly ToolTip _toolTip = new();
 
-    public NavigationChrome(Action back, Action forward, Action reload)
+    public NavigationChrome(Action back, Action forward, Action reload, Func<Task> retryJadeInGuest,
+        Action openIsolatedWindow)
     {
         Name = "NavigationChrome";
         AccessibleName = "网页导航";
@@ -37,17 +52,38 @@ internal sealed class NavigationChrome : Panel
         _back.Click += (_, _) => back();
         _forward.Click += (_, _) => forward();
         _reload.Click += (_, _) => reload();
+        _isolatedWindow.Click += (_, _) => openIsolatedWindow();
+        _jadeGuestRetry.Click += async (_, _) =>
+        {
+            _jadeGuestRetry.Enabled = false;
+            try { await retryJadeInGuest(); }
+            finally
+            {
+                if (!_jadeGuestRetry.IsDisposed)
+                    _jadeGuestRetry.Enabled = true;
+            }
+        };
         _title.Font = _titleFont;
         _details.Font = _detailsFont;
 
         _toolTip.SetToolTip(_back, "返回（Alt + ←）");
         _toolTip.SetToolTip(_forward, "前进（Alt + →）");
         _toolTip.SetToolTip(_reload, "刷新（F5）");
-        Controls.AddRange([_back, _forward, _reload, _title, _details]);
+        _toolTip.SetToolTip(_jadeGuestRetry, "在新标签用访客模式打开翡翠台");
+        _toolTip.SetToolTip(_isolatedWindow, "新建独立窗口，使用单独的登录状态和缓存（Ctrl + Shift + N）");
+        Controls.AddRange([_back, _forward, _reload, _title, _details, _jadeGuestRetry, _isolatedWindow]);
         ApplyPalette();
     }
 
-    public int NavigationButtonCount => Controls.OfType<Button>().Count();
+    public int NavigationButtonCount => Controls.OfType<Button>().Count(button => button.Visible);
+
+    public void EnableIsolatedWindow() => _isolatedWindow.Enabled = true;
+
+    public void SetJadeGuestRetryVisible(bool visible)
+    {
+        _jadeGuestRetry.Visible = visible;
+        PerformLayout();
+    }
 
     public void SetState(bool back, bool forward, bool reload)
     {
@@ -71,6 +107,14 @@ internal sealed class NavigationChrome : Panel
         BackColor = PreviewTheme.Window;
         _title.ForeColor = PreviewTheme.Text;
         _details.ForeColor = PreviewTheme.MutedText;
+        foreach (var button in new[] { _jadeGuestRetry, _isolatedWindow })
+        {
+            button.BackColor = PreviewTheme.Surface;
+            button.ForeColor = PreviewTheme.Text;
+            button.FlatAppearance.BorderColor = PreviewTheme.Border;
+            button.FlatAppearance.MouseOverBackColor = PreviewTheme.SurfaceHover;
+            button.FlatAppearance.MouseDownBackColor = PreviewTheme.SurfacePressed;
+        }
         Invalidate(invalidateChildren: true);
     }
 
@@ -97,7 +141,16 @@ internal sealed class NavigationChrome : Panel
         }
 
         var identityLeft = left + Pixels(12);
-        var identityWidth = Math.Max(0, ClientSize.Width - padding - identityLeft);
+        var right = ClientSize.Width - padding;
+        foreach (var button in new[] { _isolatedWindow, _jadeGuestRetry })
+        {
+            if (!button.Visible)
+                continue;
+            var width = TextRenderer.MeasureText(button.Text, button.Font).Width + Pixels(20);
+            button.SetBounds(right - width, top, width, buttonHeight);
+            right -= width + padding;
+        }
+        var identityWidth = Math.Max(0, right - identityLeft);
         var showDetails = _details.Text.Length != 0;
         _title.SetBounds(identityLeft, showDetails ? Pixels(8) : 0, identityWidth,
             showDetails ? Pixels(21) : Height);
