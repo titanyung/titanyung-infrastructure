@@ -74,8 +74,8 @@ jobs:
           $previousInstallers = @(
             @{
               Version = '3.1.9'
-              Name = 'Titanyung-Task-WebView2-Preview-Setup-3.1.9-windows-x64.exe'
-              Url = 'https://task.titanyung.top/downloads/Titanyung-Task-WebView2-Preview-Setup-3.1.9-windows-x64.exe'
+              Name = 'Titanyung-Task-Setup-3.1.9-windows-x64.exe'
+              Url = 'https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.9-windows-x64.exe'
               Sha256 = 'ad820f6b3f9a61be46f9febb05704a13a9ad9522d3bdffc683341468bf049905'
             },
             @{
