@@ -103,6 +103,8 @@ internal sealed class NavigationChrome : Panel
         BackColor = PreviewTheme.Window;
         _notice.BackColor = PreviewTheme.Surface;
         _notice.ForeColor = PreviewTheme.Text;
+        foreach (var button in Controls.OfType<ToolbarButton>())
+            button.BackColor = PreviewTheme.Window;
         _tabs.ApplyPalette();
         Invalidate(invalidateChildren: true);
     }
@@ -189,9 +191,9 @@ internal sealed class ToolbarButton : Button
         UseMnemonic = false;
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
-            ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-        BackColor = Color.Transparent;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
+        BackColor = PreviewTheme.Window;
     }
 
     protected override void OnMouseEnter(EventArgs e)
@@ -227,10 +229,11 @@ internal sealed class ToolbarButton : Button
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        var graphics = e.Graphics;
+        graphics.Clear(BackColor);
         if (Width < 4 || Height < 4)
             return;
 
-        var graphics = e.Graphics;
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var shape = PreviewTheme.RoundedPath(new Rectangle(1, 1, Width - 3, Height - 3), Pixels(8));
         if (Focused || (_hover && Enabled) || Filled)

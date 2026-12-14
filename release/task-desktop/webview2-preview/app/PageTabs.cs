@@ -43,6 +43,7 @@ internal sealed class PageTabs : Panel
         var tab = new PageTabButton(select, close, pinned, _titleFont, _originFont);
         _tabs.Add(tab);
         Controls.Add(tab);
+        tab.ApplyPalette();
         return tab;
     }
 
@@ -72,6 +73,9 @@ internal sealed class PageTabs : Panel
     public void ApplyPalette()
     {
         BackColor = PreviewTheme.Window;
+        _overflow.BackColor = PreviewTheme.Window;
+        foreach (var tab in _tabs)
+            tab.ApplyPalette();
         Invalidate(invalidateChildren: true);
     }
 
@@ -212,6 +216,18 @@ internal sealed class PageTabs : Panel
         {
             _selected = selected;
             _selector.SelectedTab = selected;
+            ApplyPalette();
+        }
+
+        private Color TabSurface => _selected ? PreviewTheme.SelectedTab :
+            _hover ? PreviewTheme.Surface : PreviewTheme.Window;
+
+        public void ApplyPalette()
+        {
+            var surface = TabSurface;
+            _selector.BackColor = surface;
+            if (_close is not null)
+                _close.BackColor = surface;
             Invalidate(invalidateChildren: true);
         }
 
@@ -220,7 +236,7 @@ internal sealed class PageTabs : Panel
             if (_hover == hover)
                 return;
             _hover = hover;
-            Invalidate(invalidateChildren: true);
+            ApplyPalette();
         }
 
         protected override void OnLayout(LayoutEventArgs e)
@@ -229,7 +245,10 @@ internal sealed class PageTabs : Panel
             if (_selector is null)
                 return;
             var closeWidth = _close is null ? 0 : Pixels(26);
-            _selector.SetBounds(Pixels(4), 0, Math.Max(0, Width - closeWidth - Pixels(8)), Height);
+            var left = Pixels(9);
+            var top = Pixels(3);
+            _selector.SetBounds(left, top, Math.Max(0, Width - closeWidth - left - Pixels(4)),
+                Math.Max(0, Height - 2 * top));
             _close?.SetBounds(Width - closeWidth - Pixels(4), (Height - closeWidth) / 2, closeWidth, closeWidth);
         }
 
@@ -242,7 +261,7 @@ internal sealed class PageTabs : Panel
 
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using var shape = PreviewTheme.RoundedPath(new Rectangle(0, 0, Width - 1, Height - 1), Pixels(10));
-            using var color = new SolidBrush(_selected ? PreviewTheme.SelectedTab : PreviewTheme.Surface);
+            using var color = new SolidBrush(TabSurface);
             e.Graphics.FillPath(color, shape);
             if (_selected)
             {
@@ -269,25 +288,28 @@ internal sealed class PageTabs : Panel
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
             UseMnemonic = false;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
-                ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
+            BackColor = PreviewTheme.Window;
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            e.Graphics.Clear(BackColor);
             var dpiScale = DeviceDpi / 96.0;
-            var inset = (int)Math.Round(12 * dpiScale);
+            var inset = (int)Math.Round(7 * dpiScale);
             var bounds = new Rectangle(inset, 0, Math.Max(0, Width - inset), Height);
             const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
             if (SelectedTab && Detail.Length > 0)
             {
-                var split = (int)Math.Round(21 * dpiScale);
-                TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(bounds.X, split - (int)Math.Round(18 * dpiScale), bounds.Width,
-                    (int)Math.Round(18 * dpiScale)), PreviewTheme.Text, flags);
+                var titleHeight = (int)Math.Round(17 * dpiScale);
+                var originHeight = (int)Math.Round(14 * dpiScale);
+                var y = Math.Max(0, (Height - titleHeight - originHeight) / 2);
+                TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(bounds.X, y, bounds.Width,
+                    titleHeight), PreviewTheme.Text, flags);
                 TextRenderer.DrawText(e.Graphics, Detail, _originFont,
-                    new Rectangle(bounds.X, split, bounds.Width, (int)Math.Round(14 * dpiScale)), PreviewTheme.MutedText, flags);
+                    new Rectangle(bounds.X, y + titleHeight, bounds.Width, originHeight), PreviewTheme.MutedText, flags);
             }
             else
             {

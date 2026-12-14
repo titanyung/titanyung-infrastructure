@@ -98,14 +98,6 @@ jobs:
           foreach ($name in @('WebView2-preview-workbench.png', 'WebView2-preview-secondary.png')) {
             if ((Get-Item -LiteralPath (Join-Path $deliverables $name)).Length -lt 1024) { throw "Missing visual verification $name" }
           }
-      - name: Archive the verified installer and Windows screenshots
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
-        with:
-          name: Titanyung-Task-WebView2-Preview-windows-x64
-          path: ${{ runner.temp }}/TaskWebView2Preview/deliverables/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
       - name: Archive verified Windows screenshots for review
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
@@ -115,6 +107,14 @@ jobs:
             ${{ runner.temp }}/TaskWebView2Preview/deliverables/WebView2-preview-secondary.png
           if-no-files-found: error
           retention-days: 3
+      - name: Archive the verified installer and Windows screenshots
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Titanyung-Task-WebView2-Preview-windows-x64
+          path: ${{ runner.temp }}/TaskWebView2Preview/deliverables/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
   installer-handoff:
     name: Prepare the exact tested installer for file transfer
     needs: windows-installer
