@@ -422,20 +422,33 @@ internal sealed class SmokeTest : IDisposable
         VerifyVisiblePanes(window, originalPanes);
         ArrangeWindow(window, 1160, 720);
 
-        Report.Stage = "split-view-active-controls";
+        Report.Stage = "split-view-focus-pane";
         window.Activate();
         var televisionView = views.Single(view => view.CoreWebView2 == television);
-        if (!televisionView.Focus())
-            throw new InvalidOperationException("The visible television pane could not receive focus.");
-        while (window.CurrentCore != television)
-            await Task.Delay(50, cancellation);
+        televisionView.Focus();
+        using (var focusTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+        {
+            focusTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            while (window.CurrentCore != television)
+                await Task.Delay(50, focusTimeout.Token);
+        }
+
+        Report.Stage = "split-view-back-in-pane";
         television.Navigate(TelevisionAddress);
         await WaitForDocumentAsync(window, TelevisionAddress, "main-video", cancellation);
         television.Navigate(nextPage);
         await WaitForDocumentAsync(window, nextPage, "next-video", cancellation);
         var back = (Button)window.Controls.Find("BackButton", true).Single();
+        using (var historyTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+        {
+            historyTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            while (!television.CanGoBack || !back.Enabled)
+                await Task.Delay(50, historyTimeout.Token);
+        }
         back.PerformClick();
         await WaitForDocumentAsync(window, TelevisionAddress, "main-video", cancellation);
+
+        Report.Stage = "split-view-other-panes-preserved";
         VerifyVisiblePanes(window, originalPanes);
         if (workbench.Source != WorkbenchAddress || dashboard.Source != DashboardAddress)
             throw new InvalidOperationException("Back in the active pane changed a different page.");
