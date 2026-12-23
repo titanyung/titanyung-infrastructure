@@ -8,6 +8,8 @@ namespace Titanyung.WebView2Preview;
 internal sealed class PreviewWindow : Form
 {
     private const string Workbench = "https://task.titanyung.top/";
+    private const string BwhWorkbenchArguments =
+        "--no-proxy-server --host-resolver-rules=\"MAP task.titanyung.top 45.78.70.23\"";
     private const string JadeLive = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
     private const string MyTvProfile = "MyTvSuper";
     private const string WorkbenchTabTitle = "工作台";
@@ -25,10 +27,11 @@ internal sealed class PreviewWindow : Form
     private readonly BrowserTab _workbench;
     private BrowserTab _active;
     private CoreWebView2Environment? _environment;
+    private CoreWebView2Environment? _bwhEnvironment;
     private bool _closing;
     private bool _layingOutPanes;
 
-    private enum BrowserProfile { Default, MyTv, MyTvGuest }
+    private enum BrowserProfile { Default, WorkbenchBwh, MyTv, MyTvGuest }
 
     private sealed class BrowserTab(BrowserProfile profile, BrowserTab? opener)
     {
@@ -66,7 +69,7 @@ internal sealed class PreviewWindow : Form
 
         _contentHost = new BrowserPaneHost();
         _tabStrip = new PageTabs();
-        _chrome = new NavigationChrome(_tabStrip, GoBack, GoForward, Reload, OpenJadeGuestAsync, OpenIsolatedWindow);
+        _chrome = new NavigationChrome(_tabStrip, GoBack, GoForward, Reload, OpenBwhWorkbenchAsync, OpenJadeGuestAsync, OpenIsolatedWindow);
         _chrome.SplitMenu.Opening += (_, e) =>
         {
             PopulateSplitMenu();
@@ -167,7 +170,7 @@ internal sealed class PreviewWindow : Form
                 environment.BrowserProcessExited += (_, _) =>
                 {
                     if (_closing)
-                        DeleteIsolatedData();
+                        DeleteIsolatedData(_profilePath);
                 };
             }
 
@@ -202,16 +205,16 @@ internal sealed class PreviewWindow : Form
         string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(first)),
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)), StringComparison.OrdinalIgnoreCase);
 
-    private void DeleteIsolatedData()
+    private static void DeleteIsolatedData(string path)
     {
-        try { Directory.Delete(_profilePath, recursive: true); }
+        try { Directory.Delete(path, recursive: true); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private async Task<CoreWebView2> InitializeBrowserAsync(BrowserTab tab, CoreWebView2Environment environment)
     {
         CoreWebView2ControllerOptions? options = null;
-        if (tab.Profile != BrowserProfile.Default)
+        if (tab.Profile is BrowserProfile.MyTv or BrowserProfile.MyTvGuest)
         {
             options = environment.CreateCoreWebView2ControllerOptions();
             var guest = tab.Profile == BrowserProfile.MyTvGuest;
@@ -224,10 +227,10 @@ internal sealed class PreviewWindow : Form
 
         var core = tab.View.CoreWebView2!;
         // The Basic level lets the player use the Google tag's storage in this profile.
-        if (tab.Profile != BrowserProfile.Default)
+        if (tab.Profile is BrowserProfile.MyTv or BrowserProfile.MyTvGuest)
             core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Basic;
         ConfigureBrowser(tab, core);
-        if (tab.Profile == BrowserProfile.Default)
+        if (tab.Profile is BrowserProfile.Default or BrowserProfile.WorkbenchBwh)
             await core.AddScriptToExecuteOnDocumentCreatedAsync(DashboardLinkScript());
         if (_closing || tab.Closed)
             throw new OperationCanceledException();
@@ -350,7 +353,8 @@ internal sealed class PreviewWindow : Form
 
     private BrowserProfile ProfileForNavigation(string address, BrowserProfile sourceProfile)
     {
-        if (address == "about:blank")
+        if (address == "about:blank" ||
+            sourceProfile == BrowserProfile.WorkbenchBwh && IsWorkbenchAddress(address))
             return sourceProfile;
         var isMyTv = _smoke?.IsTelevisionAddress(address) ??
             (Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
@@ -420,6 +424,60 @@ internal sealed class PreviewWindow : Form
                 tab.JadePlaybackWatch = null;
             timeout.Dispose();
         }
+    }
+
+    private bool IsWorkbenchAddress(string address)
+    {
+        var origin = new Uri(_smoke?.WorkbenchAddress ?? Workbench);
+        return TryWebAddress(address, out var uri) && uri!.Scheme == origin.Scheme &&
+               string.Equals(uri.IdnHost, origin.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+               uri.Port == origin.Port;
+    }
+
+    private async Task<CoreWebView2Environment> BwhEnvironmentAsync()
+    {
+        if (_bwhEnvironment is not null)
+            return _bwhEnvironment;
+        var path = _profilePath + "-BwhWorkbench";
+        var options = new CoreWebView2EnvironmentOptions
+        {
+            ReleaseChannels = CoreWebView2ReleaseChannels.Stable,
+            AdditionalBrowserArguments = _smoke is null ? BwhWorkbenchArguments : "--no-proxy-server"
+        };
+        var environment = await CoreWebView2Environment.CreateAsync(null, path, options);
+        if (!PathsMatch(environment.UserDataFolder, path))
+            throw new InvalidOperationException("WebView2 did not use the BWH workbench data folder.");
+        if (_isolated)
+            environment.BrowserProcessExited += (_, _) =>
+            {
+                if (_closing)
+                    DeleteIsolatedData(path);
+            };
+        _bwhEnvironment = environment;
+        return environment;
+    }
+
+    private Task OpenBwhWorkbenchAsync()
+    {
+        var opener = _active;
+        var currentAddress = opener.Core?.Source;
+        var destination = currentAddress is not null && IsWorkbenchAddress(currentAddress)
+            ? currentAddress
+            : _smoke?.WorkbenchAddress ?? Workbench;
+        if (_tabs.Find(tab => tab.Profile == BrowserProfile.WorkbenchBwh && tab.Core is not null) is { } existing)
+        {
+            SelectTab(existing);
+            if (existing.Core is { } core)
+            {
+                if (core.Source == destination)
+                    core.Reload();
+                else
+                    core.Navigate(destination);
+            }
+            return Task.CompletedTask;
+        }
+
+        return OpenTabAsync(opener, BrowserProfile.WorkbenchBwh, core => core.Navigate(destination));
     }
 
     private Task OpenJadeGuestAsync()
@@ -507,6 +565,10 @@ internal sealed class PreviewWindow : Form
         BrowserTab? tab = null;
         try
         {
+            if (profile == BrowserProfile.WorkbenchBwh)
+                environment = await BwhEnvironmentAsync();
+            if (_closing || opener.Closed)
+                return;
             tab = AddTab(profile, opener);
             var core = await InitializeBrowserAsync(tab, environment);
             if (_closing || opener.Closed || tab.Closed)
@@ -521,7 +583,9 @@ internal sealed class PreviewWindow : Form
         catch (Exception)
         {
             if (!_closing && !opener.Closed)
-                SetStatus(opener, "无法打开此网页。");
+                SetStatus(opener, profile == BrowserProfile.WorkbenchBwh
+                    ? "无法打开 BWH 工作台。"
+                    : "无法打开此网页。");
         }
         finally
         {
@@ -800,6 +864,8 @@ internal sealed class PreviewWindow : Form
 
     private string TabTitle(BrowserTab tab)
     {
+        if (tab.Profile == BrowserProfile.WorkbenchBwh)
+            return "BWH 工作台";
         if (tab == _workbench)
             return WorkbenchTabTitle;
         var core = tab.Core;

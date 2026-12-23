@@ -243,7 +243,7 @@ foreach ($check in @(
     'linksOpenInNewTab', 'scriptPopupOpensInNewTab', 'directLinkOpensInNewTab',
     'nativeBackNavigation', 'reloadNavigation', 'televisionFromDashboard',
     'jadeAddressFromDashboard', 'televisionTrackingProfileIsolated', 'jadeGuestRetryIsolated',
-    'brandingRestored', 'workbenchTabPreserved', 'narrowChromeFits', 'splitView',
+    'brandingRestored', 'workbenchTabPreserved', 'narrowChromeFits', 'splitView', 'bwhWorkbenchButton',
     'isolatedWindowDataSeparated', 'isolatedWindowTabsStayLocal'
 )) {
     if ($smoke.checks.$check -ne $true) { throw "Missing installed app check $check" }

@@ -10,6 +10,12 @@ internal sealed class NavigationChrome : Panel
     private readonly ToolbarButton _back = new("BackButton", "返回", ToolbarIcon.Back);
     private readonly ToolbarButton _forward = new("ForwardButton", "前进", ToolbarIcon.Forward);
     private readonly ToolbarButton _reload = new("ReloadButton", "刷新", ToolbarIcon.Reload);
+    private readonly ToolbarButton _bwh = new("BwhWorkbenchButton", "BWH 链接", ToolbarIcon.None)
+    {
+        Text = "BWH 链接",
+        Filled = true,
+        Enabled = false
+    };
     private readonly ToolbarButton _split = new("SplitViewButton", "分栏", ToolbarIcon.SplitView)
     {
         Text = "分栏",
@@ -40,7 +46,7 @@ internal sealed class NavigationChrome : Panel
     private readonly PageTabs _tabs;
 
     public NavigationChrome(PageTabs tabs, Action back, Action forward, Action reload,
-        Func<Task> retryJadeInGuest, Action openIsolatedWindow)
+        Func<Task> openBwhWorkbench, Func<Task> retryJadeInGuest, Action openIsolatedWindow)
     {
         _tabs = tabs;
         Name = "NavigationChrome";
@@ -57,6 +63,16 @@ internal sealed class NavigationChrome : Panel
         _split.Click += (_, _) =>
             SplitMenu.Show(_split, new Point(_split.Width, _split.Height), ToolStripDropDownDirection.BelowLeft);
         _isolated.Click += (_, _) => openIsolatedWindow();
+        _bwh.Click += async (_, _) =>
+        {
+            _bwh.Enabled = false;
+            try { await openBwhWorkbench(); }
+            finally
+            {
+                if (!_bwh.IsDisposed)
+                    _bwh.Enabled = true;
+            }
+        };
         _guest.Click += async (_, _) =>
         {
             _guest.Enabled = false;
@@ -69,13 +85,15 @@ internal sealed class NavigationChrome : Panel
         };
         _notice.Font = _font;
         _isolated.Font = _font;
+        _bwh.Font = _font;
         _guest.Font = _font;
         _split.Font = _font;
-        Controls.AddRange([_back, _forward, _reload, _tabs, _guest, _split, _isolated, _notice]);
+        Controls.AddRange([_back, _forward, _reload, _tabs, _guest, _bwh, _split, _isolated, _notice]);
         _toolTip.SetToolTip(_back, "返回（Alt + ←）");
         _toolTip.SetToolTip(_forward, "前进（Alt + →）");
         _toolTip.SetToolTip(_reload, "刷新（F5）");
         _toolTip.SetToolTip(_guest, "在新标签用访客模式打开翡翠台");
+        _toolTip.SetToolTip(_bwh, "通过 BWH 重新打开工作台");
         _toolTip.SetToolTip(_split, "同时查看最多四个标签页");
         _toolTip.SetToolTip(_isolated, "新建独立窗口，使用单独的登录状态和缓存（Ctrl + Shift + N）");
         ApplyPalette();
@@ -84,7 +102,11 @@ internal sealed class NavigationChrome : Panel
     public int NavigationButtonCount => Controls.OfType<Button>().Count(button => button.Visible);
     public ContextMenuStrip SplitMenu { get; } = PreviewTheme.CreateTabMenu("SplitViewMenu");
 
-    public void EnableIsolatedWindow() => _isolated.Enabled = true;
+    public void EnableIsolatedWindow()
+    {
+        _isolated.Enabled = true;
+        _bwh.Enabled = true;
+    }
 
     public void SetSplitState(int panes, bool canSplit)
     {
@@ -159,12 +181,12 @@ internal sealed class NavigationChrome : Panel
         }
 
         var right = Width - inset;
-        foreach (var button in new[] { _isolated, _split, _guest })
+        foreach (var button in new[] { _isolated, _split, _bwh, _guest })
         {
             if (button == _guest && !button.Visible)
                 continue;
             var labelWidth = TextRenderer.MeasureText(button.Text, button.Font).Width;
-            var width = labelWidth + Pixels(button == _guest ? 16 : 38);
+            var width = labelWidth + Pixels(button == _guest || button == _bwh ? 16 : 38);
             button.SetBounds(right - width, y, width, size);
             right -= width + Pixels(5);
         }

@@ -34,6 +34,7 @@ internal sealed class SmokeChecks
     public bool LinksOpenInNewTab { get; set; }
     public bool ScriptPopupOpensInNewTab { get; set; }
     public bool NativeBackNavigation { get; set; }
+    public bool BwhWorkbenchButton { get; set; }
     public bool ReloadNavigation { get; set; }
     public bool TelevisionFromDashboard { get; set; }
     public bool JadeAddressFromDashboard { get; set; }
@@ -223,7 +224,7 @@ internal sealed class SmokeTest : IDisposable
             .Single(button => button.Text == "工作台");
         workbenchTab.PerformClick();
         if (window.CurrentCore != workbench || window.Text != PreviewTheme.AppName || window.Icon != PreviewTheme.WindowIcon ||
-            window.NavigationButtonCount != 5)
+            window.NavigationButtonCount != 6)
             throw new InvalidOperationException("The installed application name, icon or navigation controls do not match.");
         window.SelectTab(tv);
         if (!window.Text.EndsWith(" · " + PreviewTheme.AppName, StringComparison.Ordinal))
@@ -293,6 +294,24 @@ internal sealed class SmokeTest : IDisposable
         window.SelectTab(workbench);
         await VerifyIsolatedWindowAsync(window, workbench, splitPanes, cancellation);
         Report.Checks.SplitView = true;
+
+        Report.Stage = "bwh-workbench-button";
+        var bwhButton = (Button)window.Controls.Find("BwhWorkbenchButton", true).Single();
+        var splitButton = (Button)window.Controls.Find("SplitViewButton", true).Single();
+        var tabsBeforeBwh = window.BrowserTabCount;
+        if (!bwhButton.Visible || !bwhButton.Enabled || bwhButton.Right > splitButton.Left)
+            throw new InvalidOperationException("The BWH button is missing from the toolbar.");
+        bwhButton.PerformClick();
+        var bwh = await WaitForTabAsync(window, WorkbenchAddress, "workbench", cancellation);
+        if (bwh == workbench || window.BrowserTabCount != tabsBeforeBwh + 1 ||
+            bwh.Environment.UserDataFolder == workbench.Environment.UserDataFolder)
+            throw new InvalidOperationException("BWH navigation did not use a separate browser environment.");
+        bwhButton.PerformClick();
+        if (window.BrowserTabCount != tabsBeforeBwh + 1)
+            throw new InvalidOperationException("BWH retry opened a duplicate tab.");
+        window.CloseTab(bwh);
+        window.SelectTab(workbench);
+        Report.Checks.BwhWorkbenchButton = true;
 
         Report.Stage = "complete";
         Report.Passed = true;

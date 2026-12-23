@@ -1,0 +1,293 @@
+name: Validate Windows 3.1.13 BWH workbench
+on:
+  push:
+    branches: [codex/validate-task-windows-bwh-3.1.13]
+    paths:
+      - '.github/workflows/task-desktop-windows-bwh-validation.yml'
+      - 'release/task-desktop/webview2-preview/**'
+permissions:
+  contents: read
+  actions: read
+env:
+  PREVIEW_VERSION: '3.1.13'
+  PREVIEW_SETUP_NAME: Titanyung-Task-Setup-3.1.13-windows-x64.exe
+jobs:
+  windows-installer:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      setup_sha256: ${{ steps.build.outputs.sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the preview source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Publish the self-contained Windows x64 app
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $app = Join-Path $layout 'app'
+          $icon = 'release/task-desktop/webview2-preview/app/Task.ico'
+          if ((Get-FileHash -LiteralPath $icon).Hash.ToLowerInvariant() -ne 'b5d81c93892f9cceb990beb5088afafd87e3d808197f67d4c5347e5e6299cbec') {
+            throw 'The application icon differs from the original Windows task application'
+          }
+          dotnet publish release/task-desktop/webview2-preview/app/TaskWebView2Preview.csproj -c Release -r win-x64 --self-contained true -o $app -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath (Join-Path $app 'TaskWebView2Preview.exe'))) { throw 'Published app executable is missing' }
+      - name: Obtain and verify the official WebView2 offline runtime installer
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $redist = Join-Path $layout 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile $redist -TimeoutSec 180
+          $signature = Get-AuthenticodeSignature -LiteralPath $redist
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation(?:,|$)') {
+            throw 'Expected the authentic Microsoft WebView2 Evergreen x64 redistributable'
+          }
+          Write-Output "Verified Microsoft runtime installer SHA-256 $((Get-FileHash -LiteralPath $redist).Hash)"
+      - name: Verify the BWH workbench relay
+        run: |
+          $result = curl.exe -q --noproxy "*" --resolve "task.titanyung.top:443:45.78.70.23" --max-time 15 -sS -o NUL -w "%{http_code} %{ssl_verify_result}" "https://task.titanyung.top/"
+          if ($LASTEXITCODE -ne 0 -or $result -ne '200 0') { throw "BWH workbench check failed: $result" }
+
+      - name: Build the full NSIS installer
+        id: build
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $app = Join-Path $layout 'app'
+          $redist = Join-Path $layout 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          $deliverables = Join-Path $layout 'deliverables'
+          New-Item -ItemType Directory -Path $deliverables | Out-Null
+          $setup = Join-Path $deliverables $env:PREVIEW_SETUP_NAME
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler /WX /V3 /INPUTCHARSET UTF8 "/DAPP_SOURCE_DIR=$app" "/DWEBVIEW2_RUNTIME_INSTALLER=$redist" "/DOUTPUT_FILE=$setup" "/DAPP_VERSION=$env:PREVIEW_VERSION" release/task-desktop/webview2-preview/installer/installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $(Split-Path -Leaf $setup)" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
+          "sha256=$digest" | Add-Content $env:GITHUB_OUTPUT
+          Write-Output "SETUP_SHA256 $digest $((Get-Item -LiteralPath $setup).Length)"
+      - name: Validate split view, isolated windows, installation and upgrades
+        run: |
+          $layout = Join-Path $env:RUNNER_TEMP 'TaskWebView2Preview'
+          $deliverables = Join-Path $layout 'deliverables'
+          $setup = Join-Path $deliverables $env:PREVIEW_SETUP_NAME
+          $previousInstallers = @(
+            @{
+              Version = '3.1.12'
+              Name = 'Titanyung-Task-Setup-3.1.12-windows-x64.exe'
+              Url = 'https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.12-windows-x64.exe'
+              Sha256 = 'bd0e528791a522f1595aa923a786448e6ff5b3192e85b3ddab201d48b61ce9fe'
+            }
+          )
+          $previousSetups = foreach ($installer in $previousInstallers) {
+            $previous = Join-Path $layout $installer.Name
+            Invoke-WebRequest -Uri $installer.Url -OutFile $previous -TimeoutSec 180
+            if ((Get-FileHash -LiteralPath $previous).Hash.ToLowerInvariant() -ne $installer.Sha256) {
+              throw "The installer differs from the distributed $($installer.Version) package"
+            }
+            $previous
+          }
+          $env:TASK_WEBVIEW2_SMOKE_CAPTURE_DIR = $deliverables
+          ./release/task-desktop/webview2-preview/verify-install.ps1 -Setup $setup -PreviousSetup $previousSetups -PreviousVersion $previousInstallers.Version -ExpectedVersion $env:PREVIEW_VERSION
+          foreach ($name in @('WebView2-preview-workbench.png', 'WebView2-preview-secondary.png', 'WebView2-split-view.png')) {
+            if ((Get-Item -LiteralPath (Join-Path $deliverables $name)).Length -lt 1024) { throw "Missing visual verification $name" }
+          }
+      - name: Archive verified Windows screenshots for review
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-verified-screenshots
+          path: |
+            ${{ runner.temp }}/TaskWebView2Preview/deliverables/WebView2-preview-workbench.png
+            ${{ runner.temp }}/TaskWebView2Preview/deliverables/WebView2-preview-secondary.png
+            ${{ runner.temp }}/TaskWebView2Preview/deliverables/WebView2-split-view.png
+          if-no-files-found: error
+          retention-days: 3
+      - name: Archive the verified installer and Windows screenshots
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Titanyung-Task-WebView2-Preview-windows-x64
+          path: ${{ runner.temp }}/TaskWebView2Preview/deliverables/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+  installer-handoff:
+    name: Prepare the exact tested installer for file transfer
+    needs: windows-installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the verified installer artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Titanyung-Task-WebView2-Preview-windows-x64
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/verified-3113
+      - name: Check and divide the verified installer
+        id: partition
+        shell: bash
+        working-directory: ${{ runner.temp }}/verified-3113
+        env:
+          EXPECTED_SHA256: ${{ needs.windows-installer.outputs.setup_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$PREVIEW_SETUP_NAME" | sha256sum -c
+          mkdir parts
+          split --bytes=30M --numeric-suffixes=0 --suffix-length=2 -- "$PREVIEW_SETUP_NAME" parts/installer.part-
+          parts=(parts/installer.part-*)
+          test "${#parts[@]}" -le 16
+          for part in "${parts[@]}"; do
+            test "$(stat -c %s "$part")" -le 31457280
+          done
+          cat "${parts[@]}" | sha256sum | grep -Fx "$EXPECTED_SHA256  -"
+          printf 'count=%s\n' "${#parts[@]}" >> "$GITHUB_OUTPUT"
+      - name: Save verified installer part 00
+        if: ${{ fromJSON(steps.partition.outputs.count) > 0 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-00
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-00
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 01
+        if: ${{ fromJSON(steps.partition.outputs.count) > 1 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-01
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-01
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 02
+        if: ${{ fromJSON(steps.partition.outputs.count) > 2 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-02
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-02
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 03
+        if: ${{ fromJSON(steps.partition.outputs.count) > 3 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-03
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-03
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 04
+        if: ${{ fromJSON(steps.partition.outputs.count) > 4 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-04
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-04
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 05
+        if: ${{ fromJSON(steps.partition.outputs.count) > 5 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-05
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-05
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 06
+        if: ${{ fromJSON(steps.partition.outputs.count) > 6 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-06
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-06
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 07
+        if: ${{ fromJSON(steps.partition.outputs.count) > 7 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-07
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-07
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 08
+        if: ${{ fromJSON(steps.partition.outputs.count) > 8 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-08
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-08
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 09
+        if: ${{ fromJSON(steps.partition.outputs.count) > 9 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-09
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-09
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 10
+        if: ${{ fromJSON(steps.partition.outputs.count) > 10 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-10
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-10
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 11
+        if: ${{ fromJSON(steps.partition.outputs.count) > 11 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-11
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-11
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 12
+        if: ${{ fromJSON(steps.partition.outputs.count) > 12 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-12
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-12
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 13
+        if: ${{ fromJSON(steps.partition.outputs.count) > 13 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-13
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-13
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 14
+        if: ${{ fromJSON(steps.partition.outputs.count) > 14 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-14
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-14
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Save verified installer part 15
+        if: ${{ fromJSON(steps.partition.outputs.count) > 15 }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: Windows-3.1.13-installer-part-15
+          path: ${{ runner.temp }}/verified-3113/parts/installer.part-15
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
