@@ -9,24 +9,30 @@ permissions:
   contents: read
 
 jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      platforms: ${{ steps.select.outputs.platforms }}
+    steps:
+      - id: select
+        env:
+          TITLE: ${{ github.event.head_commit.message }}
+        run: |
+          python - <<'PYCODE'
+          import os, json
+          choices = [{'platform': 'tests', 'arch': 'amd64', 'runner': 'ubuntu-24.04', 'flutter-channel': 'stable'}, {'platform': 'android', 'arch': 'arm64', 'runner': 'ubuntu-24.04', 'flutter-channel': 'stable'}, {'platform': 'windows', 'arch': 'amd64', 'runner': 'windows-2022', 'flutter-channel': 'master'}]
+          tags = [x['platform'] for x in choices if '[run-'+x['platform']+']' in os.environ['TITLE']]
+          matrix = [x for x in choices if not tags or x['platform'] in tags]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              print('platforms='+json.dumps(matrix),file=f)
+          PYCODE
   build:
+    needs: targets
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: tests
-            arch: amd64
-            runner: ubuntu-24.04
-            flutter-channel: stable
-          - platform: android
-            arch: arm64
-            runner: ubuntu-24.04
-            flutter-channel: stable
-          - platform: windows
-            arch: amd64
-            runner: windows-2022
-            flutter-channel: master
+        include: ${{ fromJSON(needs.targets.outputs.platforms) }}
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: '0.9.7'
@@ -85,7 +91,12 @@ jobs:
       - name: Install Android build dependencies
         if: matrix.platform == 'android'
         run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" "ndk;28.2.13676358"
+          ls "$ANDROID_HOME/platforms/" "$ANDROID_HOME/build-tools/" "$ANDROID_HOME/ndk/"
+          sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --list | grep -E 'platforms;android-37|build-tools;37|ndk;28.2' || true
+          if [[ ! -x "$ANDROID_HOME/ndk/28.2.13676358/ndk-build" ]]; then
+            "$sdkmanager" "ndk;28.2.13676358"
+          fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Install Windows assembly tools
         if: matrix.platform == 'windows'
@@ -142,7 +153,8 @@ jobs:
           dart tool/package.dart android --arch arm64 --env pre --tag "v$VERSION-pre.2" -v
           apk="$(find dist -maxdepth 1 -name '*.apk' -print -quit)"
           test -s "$apk"
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
+          tools="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$tools" verify --verbose --print-certs "$apk"
           id="$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk")"
           test "$id" = 'com.follow.clash.dev'
       - name: Verify and stage binaries
