@@ -1,7 +1,7 @@
-name: Validate Windows 3.1.14 BWH workbench
+name: Validate Windows 3.1.15 BWH workbench
 on:
   push:
-    branches: [codex/validate-task-windows-bwh-3.1.14]
+    branches: [codex/validate-task-windows-bwh-3.1.15]
     paths:
       - '.github/workflows/task-desktop-windows-bwh-validation.yml'
       - 'release/task-desktop/webview2-preview/**'
@@ -9,8 +9,8 @@ permissions:
   contents: read
   actions: read
 env:
-  PREVIEW_VERSION: '3.1.14'
-  PREVIEW_SETUP_NAME: Titanyung-Task-Setup-3.1.14-windows-x64.exe
+  PREVIEW_VERSION: '3.1.15'
+  PREVIEW_SETUP_NAME: Titanyung-Task-Setup-3.1.15-windows-x64.exe
 jobs:
   windows-installer:
     runs-on: windows-2025
@@ -81,10 +81,10 @@ jobs:
           $setup = Join-Path $deliverables $env:PREVIEW_SETUP_NAME
           $previousInstallers = @(
             @{
-              Version = '3.1.13'
-              Name = 'Titanyung-Task-Setup-3.1.13.20261223165152-windows-x64.exe'
-              Url = 'https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.13.20261223165152-windows-x64.exe'
-              Sha256 = 'a9d89b34edbfe546b35216e65bc28fbeff516fa132529d158661c165989f19a5'
+              Version = '3.1.14'
+              Name = 'Titanyung-Task-Setup-3.1.14.20261223171919-windows-x64.exe'
+              Url = 'https://task.titanyung.top/downloads/Titanyung-Task-Setup-3.1.14.20261223171919-windows-x64.exe'
+              Sha256 = '08e6185bd7019de2ac0ee68084e35acb35a7d265d483d4f707eb8d6c5332299b'
             }
           )
           $previousSetups = foreach ($installer in $previousInstallers) {
@@ -104,7 +104,7 @@ jobs:
       - name: Archive verified Windows screenshots for review
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-verified-screenshots
+          name: Windows-3.1.15-verified-screenshots
           path: |
             ${{ runner.temp }}/TaskWebView2Preview/deliverables/WebView2-preview-workbench.png
             ${{ runner.temp }}/TaskWebView2Preview/deliverables/WebView2-preview-secondary.png
@@ -131,11 +131,11 @@ jobs:
           name: Titanyung-Task-WebView2-Preview-windows-x64
           github-token: ${{ github.token }}
           run-id: ${{ github.run_id }}
-          path: ${{ runner.temp }}/verified-3114
+          path: ${{ runner.temp }}/verified-3115
       - name: Check and divide the verified installer
         id: partition
         shell: bash
-        working-directory: ${{ runner.temp }}/verified-3114
+        working-directory: ${{ runner.temp }}/verified-3115
         env:
           EXPECTED_SHA256: ${{ needs.windows-installer.outputs.setup_sha256 }}
         run: |
@@ -155,8 +155,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 0 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-00
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-00
+          name: Windows-3.1.15-installer-part-00
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-00
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -164,8 +164,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 1 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-01
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-01
+          name: Windows-3.1.15-installer-part-01
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-01
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -173,8 +173,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 2 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-02
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-02
+          name: Windows-3.1.15-installer-part-02
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-02
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -182,8 +182,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 3 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-03
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-03
+          name: Windows-3.1.15-installer-part-03
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-03
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -191,8 +191,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 4 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-04
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-04
+          name: Windows-3.1.15-installer-part-04
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-04
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -200,8 +200,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 5 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-05
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-05
+          name: Windows-3.1.15-installer-part-05
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-05
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -209,8 +209,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 6 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-06
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-06
+          name: Windows-3.1.15-installer-part-06
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-06
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -218,8 +218,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 7 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-07
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-07
+          name: Windows-3.1.15-installer-part-07
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-07
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -227,8 +227,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 8 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-08
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-08
+          name: Windows-3.1.15-installer-part-08
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-08
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -236,8 +236,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 9 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-09
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-09
+          name: Windows-3.1.15-installer-part-09
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-09
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -245,8 +245,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 10 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-10
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-10
+          name: Windows-3.1.15-installer-part-10
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-10
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -254,8 +254,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 11 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-11
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-11
+          name: Windows-3.1.15-installer-part-11
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-11
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -263,8 +263,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 12 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-12
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-12
+          name: Windows-3.1.15-installer-part-12
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-12
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -272,8 +272,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 13 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-13
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-13
+          name: Windows-3.1.15-installer-part-13
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-13
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -281,8 +281,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 14 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-14
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-14
+          name: Windows-3.1.15-installer-part-14
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-14
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -290,8 +290,8 @@ jobs:
         if: ${{ fromJSON(steps.partition.outputs.count) > 15 }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
-          name: Windows-3.1.14-installer-part-15
-          path: ${{ runner.temp }}/verified-3114/parts/installer.part-15
+          name: Windows-3.1.15-installer-part-15
+          path: ${{ runner.temp }}/verified-3115/parts/installer.part-15
           if-no-files-found: error
           compression-level: 0
           retention-days: 3

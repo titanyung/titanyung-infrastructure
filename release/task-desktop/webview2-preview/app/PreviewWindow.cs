@@ -295,10 +295,14 @@ internal sealed class PreviewWindow : Form
         {
             if (args.NavigationId != tab.NavigationId || tab.Closed || tab.Core != core)
                 return;
+            if (!args.IsSuccess && tab.Profile == BrowserProfile.WorkbenchBwh)
+                _relay?.Recheck();
             SetStatus(tab, args.IsSuccess || args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled
                 ? ""
                 : tab.Profile == BrowserProfile.WorkbenchBwh
-                    ? "BWH 中转未连接，可刷新重试或点击「DMIT链路」切回。"
+                    ? RelayPort == 0
+                        ? "BWH 未接通。请更新电脑上的 FlClash 订阅并启动代理，再按 F5 重试。"
+                        : $"BWH 中转失败（{RelayPort} · {args.WebErrorStatus}），可刷新或切回 DMIT。"
                     : IsWorkbenchAddress(tab.RequestedAddress ?? "")
                         ? "工作台加载失败，可点击「BWH 链接」在当前标签页重试。"
                         : "网页加载失败，可刷新重试。");
@@ -500,6 +504,7 @@ internal sealed class PreviewWindow : Form
             // The network context belongs to a WebView2 environment. Prepare a new
             // control off-screen, then swap it into the existing tab and pane.
             var environment = viaBwh ? await BwhEnvironmentAsync() : _environment;
+            if (viaBwh && !_closing) _relay?.Recheck();
             if (_closing || tab.Closed) return;
             _contentHost.Controls.Add(replacement);
             await replacement.EnsureCoreWebView2Async(environment);
@@ -932,7 +937,12 @@ internal sealed class PreviewWindow : Form
             core.GoForward();
     }
 
-    internal void Reload() => CurrentCore?.Reload();
+    internal void Reload()
+    {
+        if (_active.Profile == BrowserProfile.WorkbenchBwh)
+            _relay?.Recheck();
+        CurrentCore?.Reload();
+    }
 
     private string TabTitle(BrowserTab tab)
     {

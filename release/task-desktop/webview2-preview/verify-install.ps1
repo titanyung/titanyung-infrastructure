@@ -249,6 +249,11 @@ foreach ($check in @(
     if ($smoke.checks.$check -ne $true) { throw "Missing installed app check $check" }
 }
 
+if ($env:TASK_WEBVIEW2_SMOKE_LIVE_BWH -eq '1' -and
+    ($smoke.checks.bwhPort -ne 39764 -or -not $smoke.checks.emptyRelayFallback)) {
+    throw "Windows did not verify the loopback hop and empty-response fallback"
+}
+
 Start-Process -FilePath $desktopLink
 $previewProcess = $null
 $launchDeadline = [DateTime]::UtcNow.AddSeconds(15)

@@ -37,6 +37,7 @@ internal sealed class SmokeChecks
     public bool BwhWorkbenchButton { get; set; }
     public bool SameTabRoundTrip { get; set; }
     public int BwhPort { get; set; }
+    public bool EmptyRelayFallback { get; set; }
     public bool ReloadNavigation { get; set; }
     public bool TelevisionFromDashboard { get; set; }
     public bool JadeAddressFromDashboard { get; set; }
@@ -85,7 +86,7 @@ internal sealed class SmokeTest : IDisposable
 
     public SmokeReport Report { get; }
     public string ProfilePath => Path.Combine(_temporaryPath, "WebView2Profile");
-    private const string LiveAddress = "https://task.titanyung.top/downloads/clients/index.html?check=3114#task-downloads";
+    private const string LiveAddress = "https://task.titanyung.top/?check=3115#task-links-open";
     public bool LiveRelay { get; private set; }
     public string WorkbenchAddress => _fixture.Address("127.0.0.1", "/workbench");
     public string DashboardAddress => _fixture.Address("localhost", "/dashboard");
@@ -303,7 +304,7 @@ internal sealed class SmokeTest : IDisposable
         Report.Stage = "bwh-workbench-button";
         LiveRelay = Environment.GetEnvironmentVariable("TASK_WEBVIEW2_SMOKE_LIVE_BWH") == "1";
         var destination = LiveRelay ? LiveAddress : WorkbenchAddress;
-        var marker = LiveRelay ? "task-downloads" : "workbench";
+        var marker = LiveRelay ? "task-links-open" : "workbench";
         if (LiveRelay)
         {
             workbench.Navigate(destination);
@@ -330,8 +331,11 @@ internal sealed class SmokeTest : IDisposable
             return result;
         }
 
+        // Use a dedicated test bridge on the Windows runner, without a subscription
+        // credential. The production FlClash tunnel is tested separately with Concord.
+        using var bridge = LiveRelay ? new SmokeBridge() : null;
         var bwh = await SwitchAsync("DMIT链路");
-        if (window.RelayConnections < 1 || (LiveRelay && window.RelayPort is not (29763 or 443)))
+        if (window.RelayConnections < 1 || (LiveRelay && window.RelayPort != WorkbenchRelay.FlClashPort))
             throw new InvalidOperationException("WebView2 did not open the workbench through the relay.");
         Report.Checks.BwhPort = window.RelayPort;
         window.SelectTab(dashboard);
@@ -346,9 +350,75 @@ internal sealed class SmokeTest : IDisposable
         if (dmit.Environment.UserDataFolder != dashboard.Environment.UserDataFolder)
             throw new InvalidOperationException("DMIT did not restore the normal profile.");
         Report.Checks.SameTabRoundTrip = true;
+        if (bridge is not null)
+        {
+            Report.Stage = "empty-response-fallback";
+            bridge.Empty = true;
+            using var relay = new WorkbenchRelay(null);
+            var next = await relay.SelectPortAsync(cancellation);
+            if (bridge.Dropped == 0 || next is not (29763 or 443))
+                throw new InvalidOperationException("An empty local connection was considered usable.");
+            Report.Checks.EmptyRelayFallback = true;
+        }
 
         Report.Stage = "complete";
         Report.Passed = true;
+    }
+
+    private sealed class SmokeBridge : IDisposable
+    {
+        private readonly CancellationTokenSource _stop = new();
+        private readonly TcpListener _server = new(IPAddress.Loopback, WorkbenchRelay.FlClashPort);
+        public volatile bool Empty;
+        public int Dropped;
+
+        public SmokeBridge()
+        {
+            _server.Start();
+            _ = RunAsync(_stop.Token);
+        }
+
+        private async Task RunAsync(CancellationToken token)
+        {
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    var client = await _server.AcceptTcpClientAsync(token).ConfigureAwait(false);
+                    if (Empty)
+                    {
+                        Interlocked.Increment(ref Dropped);
+                        client.Dispose();
+                    }
+                    else _ = BridgeAsync(client, token);
+                }
+            }
+            catch (Exception) when (token.IsCancellationRequested) { }
+        }
+
+        private static async Task BridgeAsync(TcpClient local, CancellationToken token)
+        {
+            using var remote = new TcpClient();
+            using (local)
+            try
+            {
+                await remote.ConnectAsync(IPAddress.Parse("45.78.70.23"), 29763, token).ConfigureAwait(false);
+                var send = local.GetStream().CopyToAsync(remote.GetStream(), token);
+                var receive = remote.GetStream().CopyToAsync(local.GetStream(), token);
+                await Task.WhenAny(send, receive).ConfigureAwait(false);
+                local.Close();
+                remote.Close();
+                await Task.WhenAll(send, receive).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException) { }
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _server.Stop();
+            _stop.Dispose();
+        }
     }
 
     private async Task VerifyJadeGuestRetryAsync(
