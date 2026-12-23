@@ -1,0 +1,199 @@
+name: FlClash protocol cards
+on:
+  push:
+    branches: [codex/flclash-protocol-cards-097]
+    paths:
+      - '.github/workflows/flclash-protocol.yml'
+      - 'release/flclash-protocol/**'
+permissions:
+  contents: read
+
+jobs:
+  build:
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: tests
+            arch: amd64
+            runner: ubuntu-24.04
+            flutter-channel: stable
+          - platform: android
+            arch: arm64
+            runner: ubuntu-24.04
+            flutter-channel: stable
+          - platform: windows
+            arch: amd64
+            runner: windows-2022
+            flutter-channel: master
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: '0.9.7'
+      FLUTTER_VERSION: '3.50.3'
+      FLUTTER_COMMIT: '493b58a7f990b9f69491a0116208c713946ece77'
+      FLCLASH_COMMIT: 'd488ab617865816df06690b39a98f5a14c9b7f46'
+      CONCORD_COMMIT: '75f4014f32e149732979cf167485820199263400'
+      PRISM_COMMIT: 'c661c8040033daac613f12e8bedae0f4d061e69f'
+      CA_SHA: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
+      PATCH_SHA: a1150b6d388a2872ab34b55b23ab1661e491ba5937dea7216d9a2290c843b7af
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare Git for upstream sources
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - name: Read local patch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: release/flclash-protocol
+      - name: Fetch pinned FlClash and recursive submodules
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: concord-net/FlClash
+          ref: ${{ env.FLCLASH_COMMIT }}
+          path: app
+          submodules: recursive
+          persist-credentials: false
+      - name: Check source versions and patch
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FLCLASH_COMMIT"
+          test "$(git -C concord rev-parse HEAD)" = "$CONCORD_COMMIT"
+          test "$(git -C plugins/prism_ui rev-parse HEAD)" = "$PRISM_COMMIT"
+          echo "$PATCH_SHA  ../release/flclash-protocol/card.patch" | sha256sum -c -
+          git apply --check ../release/flclash-protocol/card.patch
+          git apply ../release/flclash-protocol/card.patch
+          cp ../release/flclash-protocol/protocol_card_test.dart test/widgets/
+          sed -i 's|name="app_name">FlClash<|name="app_name">FlClash Protocol<|' android/common/src/main/res/values/strings.xml
+          git diff --check
+          git diff --name-only
+          test ! -e android/app/keystore.jks
+          bundle=concord/assets/ca-certificates.crt
+          curl --fail --silent --show-error --location --retry 3 https://curl.se/ca/cacert-2026-09-25.pem -o "$bundle"
+          echo "$CA_SHA  $bundle" | sha256sum -c -
+      - name: Set up Java 17
+        if: matrix.platform == 'android'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android build dependencies
+        if: matrix.platform == 'android'
+        run: |
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Install Windows assembly tools
+        if: matrix.platform == 'windows'
+        run: |
+          choco install nasm --no-progress -y
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          rustup default 1.100.0
+          if [[ "${{ matrix.platform }}" == "android" ]]; then
+            rustup target add aarch64-linux-android
+          fi
+      - name: Set up the pinned Flutter SDK
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: ${{ matrix.flutter-channel }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: false
+      - name: Verify Flutter and resolve locked dependencies
+        working-directory: app
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter --version --machine > ../sdk.json
+          python -c 'import json,os; assert json.load(open("../sdk.json"))["frameworkRevision"] == os.environ["FLUTTER_COMMIT"]'
+          flutter pub get
+      - name: Analyze and test card behavior
+        if: matrix.platform == 'tests'
+        working-directory: app
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy libgtk-3-dev
+          flutter analyze --no-fatal-infos
+          sed -i '0,/build_assets: true/s//build_assets: false/' pubspec.yaml
+          flutter test --reporter expanded test/common/compute_test.dart test/widgets/proxy_card_focus_test.dart test/widgets/protocol_card_test.dart
+      - name: Package Windows x64
+        if: matrix.platform == 'windows'
+        working-directory: app
+        run: |
+          dart tool/package.dart windows --arch amd64 --targets zip --env pre --tag "v$VERSION-pre.2" -v
+          test -s "$(find dist -maxdepth 1 -name '*-portable.zip' -print -quit)"
+      - name: Package and verify Android ARM64
+        if: matrix.platform == 'android'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          dart tool/package.dart android --arch arm64 --env pre --tag "v$VERSION-pre.2" -v
+          apk="$(find dist -maxdepth 1 -name '*.apk' -print -quit)"
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
+          id="$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk")"
+          test "$id" = 'com.follow.clash.dev'
+      - name: Verify and stage binaries
+        if: matrix.platform != 'tests'
+        working-directory: app/dist
+        run: |
+          set -euo pipefail
+          python - <<'PYCODE'
+          from pathlib import Path
+          from zipfile import ZipFile
+          from hashlib import sha256
+          p, = [x for x in Path('.').iterdir() if x.suffix in ['.zip','.apk']]
+          with ZipFile(p) as z:
+              assert z.testzip() is None
+              files = {Path(name).name.lower() for name in z.namelist()}
+              required = {'libapp.so', 'libflutter.so', 'libconcord.so', 'libcore_jni.so'} if p.suffix == '.apk' else {'flclash.exe','flclashcore.exe','app.so','flutter_windows.dll'}
+              assert required <= files, required - files
+          data = p.read_bytes()
+          print('PACKAGE',p.name,len(data),sha256(data).hexdigest())
+          assert 20_000_000 <= len(data) <= 90_000_000
+          step=30_000_000
+          for i,off in enumerate(range(0,len(data),step)):
+              Path(f'payload.part{i}').write_bytes(data[off:off+step])
+          PYCODE
+
+      - name: Store verified package part 0
+        if: matrix.platform != 'tests' && hashFiles('app/dist/payload.part0') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: FlClash-0.9.7-protocol-r2-${{ matrix.platform }}-part0
+          path: app/dist/payload.part0
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Store verified package part 1
+        if: matrix.platform != 'tests' && hashFiles('app/dist/payload.part1') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: FlClash-0.9.7-protocol-r2-${{ matrix.platform }}-part1
+          path: app/dist/payload.part1
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Store verified package part 2
+        if: matrix.platform != 'tests' && hashFiles('app/dist/payload.part2') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: FlClash-0.9.7-protocol-r2-${{ matrix.platform }}-part2
+          path: app/dist/payload.part2
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
