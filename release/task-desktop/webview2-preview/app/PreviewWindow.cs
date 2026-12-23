@@ -8,8 +8,6 @@ namespace Titanyung.WebView2Preview;
 internal sealed class PreviewWindow : Form
 {
     private const string Workbench = "https://task.titanyung.top/";
-    private const string BwhWorkbenchArguments =
-        "--no-proxy-server --host-resolver-rules=\"MAP task.titanyung.top 45.78.70.23\"";
     private const string JadeLive = "https://www.mytvsuper.com/tc/live/81/%E7%BF%A1%E7%BF%A0%E5%8F%B0/";
     private const string MyTvProfile = "MyTvSuper";
     private const string WorkbenchTabTitle = "工作台";
@@ -27,7 +25,11 @@ internal sealed class PreviewWindow : Form
     private readonly BrowserTab _workbench;
     private BrowserTab _active;
     private CoreWebView2Environment? _environment;
-    private CoreWebView2Environment? _bwhEnvironment;
+    private Task<CoreWebView2Environment>? _bwhEnvironment;
+    private WorkbenchRelay? _relay;
+    internal int RelayConnections => _relay?.Connections ?? 0;
+    internal int RelayPort => _relay?.Port ?? 0;
+    internal object ActiveTabIdentity => _active.Button;
     private bool _closing;
     private bool _layingOutPanes;
 
@@ -35,9 +37,12 @@ internal sealed class PreviewWindow : Form
 
     private sealed class BrowserTab(BrowserProfile profile, BrowserTab? opener)
     {
-        public BrowserProfile Profile { get; } = profile;
+        public BrowserProfile Profile { get; set; } = profile;
+        public bool ChangingRoute { get; set; }
+        public string? RequestedAddress { get; set; }
         public BrowserTab? Opener { get; set; } = opener;
-        public WebView2 View { get; } = new()
+        public WebView2 View { get; set; } = CreateView();
+        public static WebView2 CreateView() => new()
         {
             Name = "EmbeddedWebView",
             DefaultBackgroundColor = PreviewTheme.Window,
@@ -69,7 +74,7 @@ internal sealed class PreviewWindow : Form
 
         _contentHost = new BrowserPaneHost();
         _tabStrip = new PageTabs();
-        _chrome = new NavigationChrome(_tabStrip, GoBack, GoForward, Reload, OpenBwhWorkbenchAsync, OpenJadeGuestAsync, OpenIsolatedWindow);
+        _chrome = new NavigationChrome(_tabStrip, GoBack, GoForward, Reload, ToggleWorkbenchAsync, OpenJadeGuestAsync, OpenIsolatedWindow);
         _chrome.SplitMenu.Opening += (_, e) =>
         {
             PopulateSplitMenu();
@@ -126,6 +131,7 @@ internal sealed class PreviewWindow : Form
             return;
 
         _closing = true;
+        _relay?.Dispose();
         foreach (var tab in _tabs)
         {
             tab.Closed = true;
@@ -245,7 +251,7 @@ internal sealed class PreviewWindow : Form
         core.Settings.AreHostObjectsAllowed = false;
         core.NavigationStarting += (_, args) =>
         {
-            if (!IsAllowedNavigation(args.Uri) || tab.Closed)
+            if (!IsAllowedNavigation(args.Uri) || tab.Closed || tab.Core != core)
             {
                 args.Cancel = true;
                 return;
@@ -265,6 +271,7 @@ internal sealed class PreviewWindow : Form
                 return;
             }
             StopJadePlaybackWatch(tab);
+            tab.RequestedAddress = args.Uri;
             tab.NavigationId = args.NavigationId;
             SetStatus(tab, LoadingStatus);
         };
@@ -276,6 +283,9 @@ internal sealed class PreviewWindow : Form
         core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
         core.SourceChanged += (_, args) =>
         {
+            if (tab.Core != core) return;
+            if (IsWorkbenchAddress(core.Source))
+                tab.RequestedAddress = core.Source;
             UpdateTab(tab);
             if (!args.IsNewDocument)
                 WatchJadePlayback(tab, core);
@@ -283,11 +293,15 @@ internal sealed class PreviewWindow : Form
         core.HistoryChanged += (_, _) => UpdateTab(tab);
         core.NavigationCompleted += (_, args) =>
         {
-            if (args.NavigationId != tab.NavigationId || tab.Closed)
+            if (args.NavigationId != tab.NavigationId || tab.Closed || tab.Core != core)
                 return;
             SetStatus(tab, args.IsSuccess || args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled
                 ? ""
-                : "网页加载失败，可刷新重试。");
+                : tab.Profile == BrowserProfile.WorkbenchBwh
+                    ? "BWH 中转未连接，可刷新重试或点击「DMIT链路」切回。"
+                    : IsWorkbenchAddress(tab.RequestedAddress ?? "")
+                        ? "工作台加载失败，可点击「BWH 链接」在当前标签页重试。"
+                        : "网页加载失败，可刷新重试。");
             if (args.IsSuccess)
                 WatchJadePlayback(tab, core);
         };
@@ -428,21 +442,23 @@ internal sealed class PreviewWindow : Form
 
     private bool IsWorkbenchAddress(string address)
     {
-        var origin = new Uri(_smoke?.WorkbenchAddress ?? Workbench);
+        var origin = new Uri(_smoke is { LiveRelay: false } ? _smoke.WorkbenchAddress : Workbench);
         return TryWebAddress(address, out var uri) && uri!.Scheme == origin.Scheme &&
                string.Equals(uri.IdnHost, origin.IdnHost, StringComparison.OrdinalIgnoreCase) &&
                uri.Port == origin.Port;
     }
 
-    private async Task<CoreWebView2Environment> BwhEnvironmentAsync()
+    private Task<CoreWebView2Environment> BwhEnvironmentAsync() =>
+        _bwhEnvironment ??= CreateBwhEnvironmentAsync();
+
+    private async Task<CoreWebView2Environment> CreateBwhEnvironmentAsync()
     {
-        if (_bwhEnvironment is not null)
-            return _bwhEnvironment;
         var path = _profilePath + "-BwhWorkbench";
+        _relay ??= new WorkbenchRelay(_smoke is { LiveRelay: false } ? new Uri(_smoke.WorkbenchAddress).Port : null);
         var options = new CoreWebView2EnvironmentOptions
         {
             ReleaseChannels = CoreWebView2ReleaseChannels.Stable,
-            AdditionalBrowserArguments = _smoke is null ? BwhWorkbenchArguments : "--no-proxy-server"
+            AdditionalBrowserArguments = _relay.Arguments
         };
         var environment = await CoreWebView2Environment.CreateAsync(null, path, options);
         if (!PathsMatch(environment.UserDataFolder, path))
@@ -453,31 +469,82 @@ internal sealed class PreviewWindow : Form
                 if (_closing)
                     DeleteIsolatedData(path);
             };
-        _bwhEnvironment = environment;
         return environment;
     }
 
-    private Task OpenBwhWorkbenchAsync()
+    private string? WorkbenchDestination(BrowserTab tab)
     {
-        var opener = _active;
-        var currentAddress = opener.Core?.Source;
-        var destination = currentAddress is not null && IsWorkbenchAddress(currentAddress)
-            ? currentAddress
-            : _smoke?.WorkbenchAddress ?? Workbench;
-        if (_tabs.Find(tab => tab.Profile == BrowserProfile.WorkbenchBwh && tab.Core is not null) is { } existing)
-        {
-            SelectTab(existing);
-            if (existing.Core is { } core)
-            {
-                if (core.Source == destination)
-                    core.Reload();
-                else
-                    core.Navigate(destination);
-            }
-            return Task.CompletedTask;
-        }
+        if (tab.Core is not { } core || tab.Profile is BrowserProfile.MyTv or BrowserProfile.MyTvGuest)
+            return null;
+        if (tab.RequestedAddress is { } address && IsWorkbenchAddress(address))
+            return address;
+        return IsWorkbenchAddress(core.Source) ? core.Source : null;
+    }
 
-        return OpenTabAsync(opener, BrowserProfile.WorkbenchBwh, core => core.Navigate(destination));
+    private async Task ToggleWorkbenchAsync()
+    {
+        var tab = _active;
+        if (_closing || tab.ChangingRoute || _environment is null ||
+            WorkbenchDestination(tab) is not { } destination)
+            return;
+
+        var viaBwh = tab.Profile != BrowserProfile.WorkbenchBwh;
+        var oldView = tab.View;
+        var previousProfile = tab.Profile;
+        var oldNavigation = tab.NavigationId;
+        var replacement = BrowserTab.CreateView();
+        tab.ChangingRoute = true;
+        SetStatus(tab, viaBwh ? "正在通过 BWH 中转…" : "正在切回 DMIT…");
+        try
+        {
+            // The network context belongs to a WebView2 environment. Prepare a new
+            // control off-screen, then swap it into the existing tab and pane.
+            var environment = viaBwh ? await BwhEnvironmentAsync() : _environment;
+            if (_closing || tab.Closed) return;
+            _contentHost.Controls.Add(replacement);
+            await replacement.EnsureCoreWebView2Async(environment);
+            if (_closing || tab.Closed) return;
+            var next = replacement.CoreWebView2!;
+            await next.AddScriptToExecuteOnDocumentCreatedAsync(DashboardLinkScript());
+            if (_closing || tab.Closed) return;
+            if (WorkbenchDestination(tab) != destination)
+            {
+                SetStatus(tab, "");
+                return;
+            }
+            var wasLast = LastOpenedTab == tab.Core;
+            tab.ChangingRoute = false;
+            tab.Profile = viaBwh ? BrowserProfile.WorkbenchBwh : BrowserProfile.Default;
+            tab.View = replacement;
+            tab.NavigationId = 0;
+            ConfigureBrowser(tab, next);
+            BindView(tab);
+            next.Navigate(destination);
+            if (wasLast) LastOpenedTab = next;
+            ApplyPaneLayout(_active);
+            oldView.Dispose();
+            if (_active == tab) replacement.Focus();
+        }
+        catch (Exception)
+        {
+            if (_closing || tab.Closed) return;
+            if (_bwhEnvironment is { IsFaulted: true }) _bwhEnvironment = null;
+            if (!oldView.IsDisposed)
+            {
+                tab.Profile = previousProfile;
+                tab.View = oldView;
+                tab.NavigationId = oldNavigation;
+                ApplyPaneLayout(_active);
+            }
+            SetStatus(tab, viaBwh ? "BWH 中转启动失败，请重试。" : "DMIT 链路启动失败，请重试。");
+        }
+        finally
+        {
+            if (tab.View != replacement)
+                replacement.Dispose();
+            tab.ChangingRoute = false;
+            UpdateTab(tab);
+        }
     }
 
     private Task OpenJadeGuestAsync()
@@ -538,6 +605,14 @@ internal sealed class PreviewWindow : Form
         var tab = new BrowserTab(profile, opener);
         tab.Button = _tabStrip.AddTab(() => SelectTab(tab), () => CloseTab(tab), opener is null);
         _tabStrip.SetIdentity(tab.Button, opener is null ? WorkbenchTabTitle : "网页", "", StartingStatus);
+        BindView(tab);
+        _tabs.Add(tab);
+        _contentHost.Controls.Add(tab.View);
+        return tab;
+    }
+
+    private void BindView(BrowserTab tab)
+    {
         tab.View.Enter += (_, _) => ActivatePane(tab);
         tab.View.GotFocus += (_, _) => ActivatePane(tab);
         tab.View.KeyDown += (_, e) =>
@@ -552,9 +627,6 @@ internal sealed class PreviewWindow : Form
                     command();
             });
         };
-        _tabs.Add(tab);
-        _contentHost.Controls.Add(tab.View);
-        return tab;
     }
 
     private async Task OpenTabAsync(BrowserTab opener, BrowserProfile profile, Action<CoreWebView2> navigate)
@@ -864,8 +936,6 @@ internal sealed class PreviewWindow : Form
 
     private string TabTitle(BrowserTab tab)
     {
-        if (tab.Profile == BrowserProfile.WorkbenchBwh)
-            return "BWH 工作台";
         if (tab == _workbench)
             return WorkbenchTabTitle;
         var core = tab.Core;
@@ -907,6 +977,9 @@ internal sealed class PreviewWindow : Form
             return;
         var core = CurrentCore;
         _chrome.SetState(core?.CanGoBack == true, core?.CanGoForward == true, core is not null);
+        var viaBwh = _active.Profile == BrowserProfile.WorkbenchBwh;
+        _chrome.SetWorkbenchRoute(WorkbenchDestination(_active) is not null,
+            _active.ChangingRoute ? !viaBwh : viaBwh, _active.ChangingRoute);
         _chrome.SetSplitState(_panes.Count, _tabs.Count > 1);
         _chrome.SetJadeGuestRetryVisible(_active.JadeTrackerBlocked);
         var title = TabTitle(_active);

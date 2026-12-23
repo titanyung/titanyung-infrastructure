@@ -46,7 +46,7 @@ internal sealed class NavigationChrome : Panel
     private readonly PageTabs _tabs;
 
     public NavigationChrome(PageTabs tabs, Action back, Action forward, Action reload,
-        Func<Task> openBwhWorkbench, Func<Task> retryJadeInGuest, Action openIsolatedWindow)
+        Func<Task> toggleWorkbench, Func<Task> retryJadeInGuest, Action openIsolatedWindow)
     {
         _tabs = tabs;
         Name = "NavigationChrome";
@@ -63,16 +63,7 @@ internal sealed class NavigationChrome : Panel
         _split.Click += (_, _) =>
             SplitMenu.Show(_split, new Point(_split.Width, _split.Height), ToolStripDropDownDirection.BelowLeft);
         _isolated.Click += (_, _) => openIsolatedWindow();
-        _bwh.Click += async (_, _) =>
-        {
-            _bwh.Enabled = false;
-            try { await openBwhWorkbench(); }
-            finally
-            {
-                if (!_bwh.IsDisposed)
-                    _bwh.Enabled = true;
-            }
-        };
+        _bwh.Click += async (_, _) => await toggleWorkbench();
         _guest.Click += async (_, _) =>
         {
             _guest.Enabled = false;
@@ -93,7 +84,7 @@ internal sealed class NavigationChrome : Panel
         _toolTip.SetToolTip(_forward, "前进（Alt + →）");
         _toolTip.SetToolTip(_reload, "刷新（F5）");
         _toolTip.SetToolTip(_guest, "在新标签用访客模式打开翡翠台");
-        _toolTip.SetToolTip(_bwh, "通过 BWH 重新打开工作台");
+        _toolTip.SetToolTip(_bwh, "在当前标签页经 BWH 中转连接工作台");
         _toolTip.SetToolTip(_split, "同时查看最多四个标签页");
         _toolTip.SetToolTip(_isolated, "新建独立窗口，使用单独的登录状态和缓存（Ctrl + Shift + N）");
         ApplyPalette();
@@ -105,7 +96,18 @@ internal sealed class NavigationChrome : Panel
     public void EnableIsolatedWindow()
     {
         _isolated.Enabled = true;
-        _bwh.Enabled = true;
+    }
+
+    public void SetWorkbenchRoute(bool available, bool viaBwh, bool changing)
+    {
+        _bwh.Enabled = available && !changing;
+        var caption = viaBwh ? "DMIT链路" : "BWH 链接";
+        if (_bwh.Text == caption)
+            return;
+        _bwh.Text = caption;
+        _bwh.AccessibleName = caption;
+        _toolTip.SetToolTip(_bwh, viaBwh ? "在当前标签页切回 DMIT 链路" : "在当前标签页经 BWH 中转连接工作台");
+        PerformLayout();
     }
 
     public void SetSplitState(int panes, bool canSplit)

@@ -35,6 +35,8 @@ internal sealed class SmokeChecks
     public bool ScriptPopupOpensInNewTab { get; set; }
     public bool NativeBackNavigation { get; set; }
     public bool BwhWorkbenchButton { get; set; }
+    public bool SameTabRoundTrip { get; set; }
+    public int BwhPort { get; set; }
     public bool ReloadNavigation { get; set; }
     public bool TelevisionFromDashboard { get; set; }
     public bool JadeAddressFromDashboard { get; set; }
@@ -83,6 +85,8 @@ internal sealed class SmokeTest : IDisposable
 
     public SmokeReport Report { get; }
     public string ProfilePath => Path.Combine(_temporaryPath, "WebView2Profile");
+    private const string LiveAddress = "https://task.titanyung.top/downloads/clients/index.html?check=3114#task-downloads";
+    public bool LiveRelay { get; private set; }
     public string WorkbenchAddress => _fixture.Address("127.0.0.1", "/workbench");
     public string DashboardAddress => _fixture.Address("localhost", "/dashboard");
     public string TelevisionAddress => _fixture.Address("localhost", "/live");
@@ -97,6 +101,7 @@ internal sealed class SmokeTest : IDisposable
         address == TelevisionAddress || address == JadeErrorAddress;
 
     public bool IsFixtureUri(Uri uri) =>
+        (LiveRelay && uri.GetLeftPart(UriPartial.Query) == new Uri(LiveAddress).GetLeftPart(UriPartial.Query)) ||
         uri.Scheme == Uri.UriSchemeHttps && uri.Port == _fixture.Port &&
         uri.Host is "localhost" or "127.0.0.1";
 
@@ -114,7 +119,7 @@ internal sealed class SmokeTest : IDisposable
         {
             diagnostics.CertificateErrors++;
             diagnostics.LastCertificateStatus = args.ErrorStatus.ToString();
-            if (Uri.TryCreate(args.RequestUri, UriKind.Absolute, out var uri) && IsFixtureUri(uri))
+            if (Uri.TryCreate(args.RequestUri, UriKind.Absolute, out var uri) && uri.Port == _fixture.Port && IsFixtureUri(uri))
             {
                 using var certificate = X509Certificate2.CreateFromPem(args.ServerCertificate.ToPemEncoding());
                 if (certificate.GetCertHashString(HashAlgorithmName.SHA256) == _fixture.CertificateHash)
@@ -296,22 +301,51 @@ internal sealed class SmokeTest : IDisposable
         Report.Checks.SplitView = true;
 
         Report.Stage = "bwh-workbench-button";
+        LiveRelay = Environment.GetEnvironmentVariable("TASK_WEBVIEW2_SMOKE_LIVE_BWH") == "1";
+        var destination = LiveRelay ? LiveAddress : WorkbenchAddress;
+        var marker = LiveRelay ? "task-downloads" : "workbench";
+        if (LiveRelay)
+        {
+            workbench.Navigate(destination);
+            await WaitForDocumentAsync(window, destination, marker, cancellation);
+        }
+
         var bwhButton = (Button)window.Controls.Find("BwhWorkbenchButton", true).Single();
         var splitButton = (Button)window.Controls.Find("SplitViewButton", true).Single();
         var tabsBeforeBwh = window.BrowserTabCount;
-        if (!bwhButton.Visible || !bwhButton.Enabled || bwhButton.Right > splitButton.Left)
+        var originalTab = window.ActiveTabIdentity;
+        if (!bwhButton.Visible || !bwhButton.Enabled || bwhButton.Right > splitButton.Left || bwhButton.Text != "BWH 链接")
             throw new InvalidOperationException("The BWH button is missing from the toolbar.");
-        bwhButton.PerformClick();
-        var bwh = await WaitForTabAsync(window, WorkbenchAddress, "workbench", cancellation);
-        if (bwh == workbench || window.BrowserTabCount != tabsBeforeBwh + 1 ||
-            bwh.Environment.UserDataFolder == workbench.Environment.UserDataFolder)
-            throw new InvalidOperationException("BWH navigation did not use a separate browser environment.");
-        bwhButton.PerformClick();
-        if (window.BrowserTabCount != tabsBeforeBwh + 1)
-            throw new InvalidOperationException("BWH retry opened a duplicate tab.");
-        window.CloseTab(bwh);
-        window.SelectTab(workbench);
+        async Task<CoreWebView2> SwitchAsync(string caption)
+        {
+            var original = window.CurrentCore;
+            bwhButton.PerformClick();
+            while (window.CurrentCore == original || !bwhButton.Enabled)
+                await Task.Delay(50, cancellation);
+            var result = await WaitForDocumentAsync(window, destination, marker, cancellation);
+            if (bwhButton.Text != caption || window.ActiveTabIdentity != originalTab ||
+                window.BrowserTabCount != tabsBeforeBwh || window.BrowserWindowCount != 1)
+                throw new InvalidOperationException("The workbench switch changed tabs or left the wrong route selected.");
+            VerifySplitColumns(window, [result, .. splitPanes.Skip(1)]);
+            return result;
+        }
+
+        var bwh = await SwitchAsync("DMIT链路");
+        if (window.RelayConnections < 1 || (LiveRelay && window.RelayPort is not (29763 or 443)))
+            throw new InvalidOperationException("WebView2 did not open the workbench through the relay.");
+        Report.Checks.BwhPort = window.RelayPort;
+        window.SelectTab(dashboard);
+        if (bwhButton.Enabled || bwhButton.Text != "BWH 链接")
+            throw new InvalidOperationException("The selected route leaked to a different website.");
+        window.SelectTab(bwh);
+        if (!bwhButton.Enabled || bwhButton.Text != "DMIT链路")
+            throw new InvalidOperationException("Route lost when another pane gained focus.");
         Report.Checks.BwhWorkbenchButton = true;
+        Report.Stage = "dmit-return-in-same-tab";
+        var dmit = await SwitchAsync("BWH 链接");
+        if (dmit.Environment.UserDataFolder != dashboard.Environment.UserDataFolder)
+            throw new InvalidOperationException("DMIT did not restore the normal profile.");
+        Report.Checks.SameTabRoundTrip = true;
 
         Report.Stage = "complete";
         Report.Passed = true;
