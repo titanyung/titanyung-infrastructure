@@ -15,7 +15,9 @@ internal sealed class WorkbenchRelay : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(32);
     private readonly int? _fixturePort;
-    internal const int FlClashPort = 39764;
+    internal const int FlClashPort = 7890;
+    private static readonly byte[] ConnectRequest =
+        "CONNECT workbench-bwh.invalid:443 HTTP/1.1\r\nHost: workbench-bwh.invalid:443\r\n\r\n"u8.ToArray();
     private readonly SemaphoreSlim _select = new(1);
     private long _checkedUntil;
     private int _port;
@@ -84,13 +86,12 @@ internal sealed class WorkbenchRelay : IDisposable
             }
 
             // No HTTP request body, cookies or credentials are interpreted by the tunnel.
-            using var hop = await ConnectAsync(token).ConfigureAwait(false);
-            if (hop is null)
+            using var upstream = await ConnectAsync(token).ConfigureAwait(false);
+            if (upstream is null)
             {
                 await local.WriteAsync("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"u8.ToArray(), token);
                 return;
             }
-            var upstream = hop.GetStream();
             await local.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), token).ConfigureAwait(false);
             // Preserve any TLS data that arrived in the same read as CONNECT.
             if (length > headerEnd + 4)
@@ -109,7 +110,53 @@ internal sealed class WorkbenchRelay : IDisposable
 
     public void Recheck() => Interlocked.Exchange(ref _checkedUntil, 0);
 
-    private static IPAddress Peer(int port) => port == FlClashPort ? IPAddress.Loopback : Bwh;
+    // Only use the local HTTP proxy, never a network or PAC-selected remote proxy.
+    private int LocalProxyPort()
+    {
+        try
+        {
+            var proxy = HttpClient.DefaultProxy.GetProxy(new Uri("https://task.titanyung.top/"));
+            if (proxy is { Scheme: "http", Host: "localhost" or "127.0.0.1", Port: > 0 and not (29763 or 443) }
+                && proxy.Port != ((IPEndPoint)_listener.LocalEndpoint).Port)
+                return proxy.Port;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or WebException) { }
+        return FlClashPort;
+    }
+
+    // Both the HTTPS probe and WebView2 use precisely the same route. Only the
+    // local CONNECT request uses the alias. The TLS name remains task.titanyung.top.
+    private static async Task<NetworkStream> DialAsync(int port, bool fixture, CancellationToken token)
+    {
+        var mixed = !fixture && port is not (29763 or 443);
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(mixed || fixture ? IPAddress.Loopback : Bwh, port, token).ConfigureAwait(false);
+            var stream = new NetworkStream(socket, ownsSocket: true);
+            if (!mixed) return stream;
+
+            await stream.WriteAsync(ConnectRequest, token).ConfigureAwait(false);
+            var header = new byte[8192];
+            var length = 0;
+            while (length < header.Length)
+            {
+                var read = await stream.ReadAsync(header.AsMemory(length), token).ConfigureAwait(false);
+                if (read == 0) break;
+                length += read;
+                if (header.AsSpan(0, length).IndexOf("\r\n\r\n"u8) < 0) continue;
+                var status = Encoding.ASCII.GetString(header, 0, header.AsSpan(0, length).IndexOf("\r\n"u8));
+                if (status.Split(' ', 3) is ["HTTP/1.1" or "HTTP/1.0", "200", ..]) return stream;
+                break;
+            }
+            throw new IOException("The local workbench CONNECT request failed.");
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
 
     // A local TUN adapter can accept TCP even when the upstream is unreachable.
     // Check the real origin with normal TLS validation, without any user cookies.
@@ -118,20 +165,7 @@ internal sealed class WorkbenchRelay : IDisposable
         using var client = new HttpClient(new SocketsHttpHandler
         {
             UseProxy = false, UseCookies = false, AllowAutoRedirect = false,
-            ConnectCallback = async (_, ct) =>
-            {
-                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                try
-                {
-                    await socket.ConnectAsync(Peer(port), port, ct).ConfigureAwait(false);
-                    return new NetworkStream(socket, ownsSocket: true);
-                }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
-            }
+            ConnectCallback = async (_, ct) => await DialAsync(port, false, ct).ConfigureAwait(false)
         }) { Timeout = TimeSpan.FromSeconds(5) };
         try
         {
@@ -155,10 +189,12 @@ internal sealed class WorkbenchRelay : IDisposable
         try
         {
             if (Environment.TickCount64 < Interlocked.Read(ref _checkedUntil)) return Port;
-            // The desktop profile's fixed loopback tunnel carries only workbench
-            // HTTPS through the subscriber's pinned BWH -> DMIT AnyTLS standby.
+            // The desktop rule pins only this alias to the user's BWH -> DMIT hop.
+            var localPort = LocalProxyPort();
             var selected = 0;
-            if (await CheckAsync(FlClashPort, token).ConfigureAwait(false))
+            if (await CheckAsync(localPort, token).ConfigureAwait(false))
+                selected = localPort;
+            else if (localPort != FlClashPort && await CheckAsync(FlClashPort, token).ConfigureAwait(false))
                 selected = FlClashPort;
             else
             {
@@ -172,22 +208,18 @@ internal sealed class WorkbenchRelay : IDisposable
         finally { _select.Release(); }
     }
 
-    private async Task<TcpClient?> ConnectAsync(CancellationToken token)
+    private async Task<NetworkStream?> ConnectAsync(CancellationToken token)
     {
         var port = await SelectPortAsync(token).ConfigureAwait(false);
         if (port == 0) return null;
-        var socket = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
-            await socket.ConnectAsync(_fixturePort.HasValue ? IPAddress.Loopback : Peer(port), port, timeout.Token)
-                .ConfigureAwait(false);
-            return socket;
+            return await DialAsync(port, _fixturePort.HasValue, timeout.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+        catch (Exception ex) when (ex is SocketException or IOException or OperationCanceledException)
         {
-            socket.Dispose();
             Recheck();
             token.ThrowIfCancellationRequested();
             return null;

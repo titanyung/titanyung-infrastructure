@@ -402,7 +402,16 @@ internal sealed class SmokeTest : IDisposable
             using (local)
             try
             {
-                await remote.ConnectAsync(IPAddress.Parse("45.78.70.23"), 29763, token).ConfigureAwait(false);
+                var stream = local.GetStream();
+                using var handshake = CancellationTokenSource.CreateLinkedTokenSource(token);
+                handshake.CancelAfter(TimeSpan.FromSeconds(5));
+                var expected = "CONNECT workbench-bwh.invalid:443 HTTP/1.1\r\nHost: workbench-bwh.invalid:443\r\n\r\n"u8.ToArray();
+                var request = new byte[expected.Length];
+                await stream.ReadExactlyAsync(request, handshake.Token).ConfigureAwait(false);
+                if (!expected.SequenceEqual(request)) return;
+                await remote.ConnectAsync(IPAddress.Parse("45.78.70.23"), 29763, handshake.Token).ConfigureAwait(false);
+                await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), handshake.Token)
+                    .ConfigureAwait(false);
                 var send = local.GetStream().CopyToAsync(remote.GetStream(), token);
                 var receive = remote.GetStream().CopyToAsync(local.GetStream(), token);
                 await Task.WhenAny(send, receive).ConfigureAwait(false);
