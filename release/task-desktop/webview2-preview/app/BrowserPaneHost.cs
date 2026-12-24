@@ -83,19 +83,20 @@ internal sealed class BrowserPaneHost : Panel
             return;
         }
 
-        var gap = Pixels(4);
-        var border = Pixels(2);
-        var width = Math.Max(0, ClientSize.Width - gap * (_panes.Length - 1));
-        var columnWidth = Math.DivRem(width, _panes.Length, out var extraPixels);
-        var height = Math.Max(0, ClientSize.Height - 2 * border);
-        var left = 0;
-
         for (var index = 0; index < _panes.Length; index++)
-        {
-            var slotWidth = columnWidth + (index < extraPixels ? 1 : 0);
-            _panes[index].SetBounds(left + border, border, Math.Max(0, slotWidth - 2 * border), height);
-            left += slotWidth + gap;
-        }
+            _panes[index].Bounds = ColumnBounds(ClientSize, DeviceDpi, _panes.Length, index);
+    }
+
+    internal static Rectangle ColumnBounds(Size area, int dpi, int count, int index)
+    {
+        var gap = (4 * dpi + 48) / 96;
+        var border = (2 * dpi + 48) / 96;
+        var usable = Math.Max(0, area.Width - gap * (count - 1));
+        var width = Math.DivRem(usable, count, out var extra);
+        var left = index * (width + gap) + Math.Min(index, extra);
+        return new Rectangle(left + border, border,
+            Math.Max(0, width + (index < extra ? 1 : 0) - 2 * border),
+            Math.Max(0, area.Height - 2 * border));
     }
 
     private int Pixels(int value) => (value * DeviceDpi + 48) / 96;

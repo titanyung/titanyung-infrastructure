@@ -19,11 +19,10 @@ internal sealed class PreviewWindow : Form
     private readonly bool _isolated;
     private readonly BrowserPaneHost _contentHost;
     private readonly NavigationChrome _chrome;
-    private readonly PageTabs _tabStrip;
-    private readonly List<BrowserTab> _tabs = [];
-    private readonly List<BrowserTab> _panes = [];
+    private readonly TabColumns<BrowserTab> _columns;
     private readonly BrowserTab _workbench;
-    private BrowserTab _active;
+    private BrowserTab _active => _columns.Active;
+    private IEnumerable<BrowserTab> Tabs => _columns.Tabs;
     private CoreWebView2Environment? _environment;
     private Task<CoreWebView2Environment>? _bwhEnvironment;
     private WorkbenchRelay? _relay;
@@ -73,12 +72,11 @@ internal sealed class PreviewWindow : Form
         ShowInTaskbar = smoke is null;
 
         _contentHost = new BrowserPaneHost();
-        _tabStrip = new PageTabs();
-        _chrome = new NavigationChrome(_tabStrip, GoBack, GoForward, Reload, ToggleWorkbenchAsync, OpenJadeGuestAsync, OpenIsolatedWindow);
+        _chrome = new NavigationChrome(MoveTab, GoBack, GoForward, Reload, ToggleWorkbenchAsync, OpenJadeGuestAsync, OpenIsolatedWindow);
         _chrome.SplitMenu.Opening += (_, e) =>
         {
             PopulateSplitMenu();
-            e.Cancel = _tabs.Count < 2;
+            e.Cancel = Tabs.Count() < 2;
         };
         _chrome.SplitMenu.Closing += (_, e) =>
         {
@@ -89,22 +87,22 @@ internal sealed class PreviewWindow : Form
         Controls.Add(_chrome);
 
         _workbench = AddTab(BrowserProfile.Default, null);
-        _active = _workbench;
-        _panes.Add(_workbench);
-        ApplyPaneLayout(_workbench);
+        _columns = new TabColumns<BrowserTab>(_workbench, BrowserPaneHost.MaxPanes);
+        ApplyPaneLayout();
+        Deactivate += (_, _) => _chrome.CancelTabDrag();
         Shown += async (_, _) => await StartAsync();
     }
 
     internal CoreWebView2? CurrentCore => _active.Core;
     internal CoreWebView2? LastOpenedTab { get; private set; }
     internal PreviewWindow? LastIsolatedWindow { get; private set; }
-    internal int BrowserTabCount => _tabs.Count;
+    internal int BrowserTabCount => Tabs.Count();
     internal int BrowserWindowCount => _session.Count;
-    internal int VisiblePaneCount => _panes.Count;
+    internal int VisiblePaneCount => _columns.Columns.Count;
     internal int NavigationChromeHeight => _chrome.Height;
     internal int NavigationButtonCount => _chrome.NavigationButtonCount;
     internal Rectangle ActiveContentBounds => _contentHost.Bounds;
-    internal Rectangle PaneBounds(CoreWebView2 core) => _panes.Find(tab => tab.Core == core)?.View.Bounds ?? Rectangle.Empty;
+    internal Rectangle PaneBounds(CoreWebView2 core) => _columns.Columns.FirstOrDefault(c => c.Selected.Core == core)?.Selected.View.Bounds ?? Rectangle.Empty;
 
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -120,7 +118,7 @@ internal sealed class PreviewWindow : Form
             return;
         _chrome.ApplyPalette();
         _contentHost.BackColor = PreviewTheme.Window;
-        foreach (var tab in _tabs)
+        foreach (var tab in Tabs)
             tab.View.DefaultBackgroundColor = PreviewTheme.Window;
     }
 
@@ -131,8 +129,9 @@ internal sealed class PreviewWindow : Form
             return;
 
         _closing = true;
+        _chrome.CancelTabDrag();
         _relay?.Dispose();
-        foreach (var tab in _tabs)
+        foreach (var tab in Tabs)
         {
             tab.Closed = true;
             StopJadePlaybackWatch(tab);
@@ -141,6 +140,8 @@ internal sealed class PreviewWindow : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.Escape && _chrome.CancelTabDrag())
+            return true;
         if (CommandForKey(keyData) is not { } command)
             return base.ProcessCmdKey(ref msg, keyData);
         command();
@@ -526,7 +527,7 @@ internal sealed class PreviewWindow : Form
             BindView(tab);
             next.Navigate(destination);
             if (wasLast) LastOpenedTab = next;
-            ApplyPaneLayout(_active);
+            ApplyPaneLayout();
             oldView.Dispose();
             if (_active == tab) replacement.Focus();
         }
@@ -539,7 +540,7 @@ internal sealed class PreviewWindow : Form
                 tab.Profile = previousProfile;
                 tab.View = oldView;
                 tab.NavigationId = oldNavigation;
-                ApplyPaneLayout(_active);
+                ApplyPaneLayout();
             }
             SetStatus(tab, viaBwh ? "BWH 中转启动失败，请重试。" : "DMIT 链路启动失败，请重试。");
         }
@@ -608,10 +609,14 @@ internal sealed class PreviewWindow : Form
     private BrowserTab AddTab(BrowserProfile profile, BrowserTab? opener)
     {
         var tab = new BrowserTab(profile, opener);
-        tab.Button = _tabStrip.AddTab(() => SelectTab(tab), () => CloseTab(tab), opener is null);
-        _tabStrip.SetIdentity(tab.Button, opener is null ? WorkbenchTabTitle : "网页", "", StartingStatus);
+        tab.Button = _chrome.CreateTab(() => SelectTab(tab), () => CloseTab(tab), opener is null);
+        _chrome.SetIdentity(tab.Button, opener is null ? WorkbenchTabTitle : "网页", "", StartingStatus);
         BindView(tab);
-        _tabs.Add(tab);
+        if (opener is not null)
+        {
+            _columns.Add(tab, opener);
+            RefreshTabStrips();
+        }
         _contentHost.Controls.Add(tab.View);
         return tab;
     }
@@ -719,7 +724,7 @@ internal sealed class PreviewWindow : Form
 
     internal void SelectTab(CoreWebView2 core)
     {
-        if (_tabs.Find(tab => tab.Core == core) is { } tab)
+        if (Tabs.FirstOrDefault(tab => tab.Core == core) is { } tab)
             SelectTab(tab);
     }
 
@@ -728,46 +733,53 @@ internal sealed class PreviewWindow : Form
         if (_closing || tab.Closed)
             return;
 
-        if (!_panes.Contains(tab))
-        {
-            _panes[_panes.IndexOf(_active)] = tab;
-            ApplyPaneLayout(tab);
-        }
-        else
-        {
-            ActivatePane(tab);
-        }
+        _columns.Select(tab);
+        ApplyPaneLayout();
         tab.View.Focus();
     }
 
     private void ActivatePane(BrowserTab tab)
     {
-        if (_closing || _layingOutPanes || tab == _active || !_panes.Contains(tab))
+        if (_closing || _layingOutPanes || tab == _active ||
+            !_columns.Columns.Any(column => column.Selected == tab))
             return;
 
-        _active = tab;
+        _columns.Select(tab);
         _contentHost.Highlight(tab.View);
-        _tabStrip.SelectTab(tab.Button);
+        RefreshTabStrips();
         UpdateChrome();
         if (_chrome.SplitMenu.Visible)
             UpdateSplitMenu();
     }
 
-    private void ApplyPaneLayout(BrowserTab active)
+    private void MoveTab(PageTabs.PageTabButton button, int column, int slot)
+    {
+        if (_closing || Tabs.FirstOrDefault(t => t.Button == button) is not { } tab)
+            return;
+        _columns.Move(tab, column, slot);
+        ApplyPaneLayout();
+        tab.View.Focus();
+    }
+
+    private void RefreshTabStrips()
+    {
+        _chrome.ShowTabs(_columns.Columns.Select(column =>
+            (column.Tabs.Select(tab => tab.Button).ToArray(), column.Selected.Button)).ToArray(),
+            _active.Button);
+    }
+
+    private void ApplyPaneLayout()
     {
         _layingOutPanes = true;
         try
         {
-            _active = active;
-            _contentHost.ShowPanes(_panes.Select(tab => tab.View).ToArray(), active.View);
-            _tabStrip.MarkPanes(_panes.Select(tab => tab.Button));
-            _tabStrip.SelectTab(active.Button);
+            RefreshTabStrips();
+            _contentHost.ShowPanes(_columns.Columns.Select(c => c.Selected.View).ToArray(), _active.View);
         }
         finally
         {
             _layingOutPanes = false;
         }
-
         UpdateChrome();
         if (_chrome.SplitMenu.Visible)
             UpdateSplitMenu();
@@ -788,14 +800,13 @@ internal sealed class PreviewWindow : Form
         single.Click += (_, _) =>
         {
             menu.Close();
-            _panes.Clear();
-            _panes.Add(_active);
-            ApplyPaneLayout(_active);
+            _columns.Merge();
+            ApplyPaneLayout();
             _active.View.Focus();
         };
         menu.Items.Add(single);
         menu.Items.Add(new ToolStripSeparator());
-        foreach (var tab in _tabs)
+        foreach (var tab in Tabs)
         {
             var item = new ToolStripMenuItem(TabTitle(tab).Replace("&", "&&"))
             {
@@ -814,18 +825,18 @@ internal sealed class PreviewWindow : Form
         var items = _chrome.SplitMenu.Items;
         if (items["SplitViewSummary"] is ToolStripLabel summary)
         {
-            summary.Text = _panes.Count == BrowserPaneHost.MaxPanes
+            summary.Text = _columns.Columns.Count == BrowserPaneHost.MaxPanes
                 ? "已显示 4 个标签。点其他标签替换当前栏"
                 : "勾选要同屏查看的标签（最多 4 个）";
         }
         if (items["SplitViewSingle"] is { } single)
-            single.Enabled = _panes.Count > 1;
+            single.Enabled = _columns.Columns.Count > 1;
         foreach (var item in items.OfType<ToolStripMenuItem>())
         {
             if (item.Tag is not BrowserTab tab)
                 continue;
-            item.Checked = _panes.Contains(tab);
-            item.Enabled = !tab.Closed && (!item.Checked || _panes.Count > 1);
+            item.Checked = _columns.Columns.Any(c => c.Selected == tab);
+            item.Enabled = !tab.Closed && (!item.Checked || _columns.Columns.Count > 1);
             item.ToolTipText = tab == _active ? "当前栏" : tab.Button.SelectButton.AccessibleDescription;
         }
     }
@@ -835,31 +846,13 @@ internal sealed class PreviewWindow : Form
         if (_closing || tab.Closed)
             return;
 
-        var active = _active;
-        var pane = _panes.IndexOf(tab);
-        if (pane >= 0)
-        {
-            if (_panes.Count == 1)
-                return;
-            _panes.RemoveAt(pane);
-            if (active == tab)
-                active = _panes[Math.Min(pane, _panes.Count - 1)];
-        }
-        else if (_panes.Count < BrowserPaneHost.MaxPanes)
-        {
-            _panes.Add(tab);
-        }
-        else
-        {
-            _panes[_panes.IndexOf(active)] = tab;
-            active = tab;
-        }
-        ApplyPaneLayout(active);
+        _columns.Toggle(tab);
+        ApplyPaneLayout();
     }
 
     internal void CloseTab(CoreWebView2 core)
     {
-        if (_tabs.Find(tab => tab.Core == core) is { } tab)
+        if (Tabs.FirstOrDefault(tab => tab.Core == core) is { } tab)
             CloseTab(tab);
     }
 
@@ -875,25 +868,13 @@ internal sealed class PreviewWindow : Form
             LastOpenedTab = null;
 
         var wasActive = _active == tab;
-        var fallback = tab.Opener ?? _tabs[_tabs.IndexOf(tab) - 1];
-        var pane = _panes.IndexOf(tab);
-        foreach (var child in _tabs.Where(child => child.Opener == tab))
+        foreach (var child in Tabs.Where(child => child.Opener == tab))
             child.Opener = tab.Opener;
-        _tabs.Remove(tab);
-        if (pane >= 0)
-        {
-            _panes.RemoveAt(pane);
-            if (_panes.Count == 0)
-                _panes.Add(fallback);
-            ApplyPaneLayout(wasActive ? _panes[Math.Min(pane, _panes.Count - 1)] : _active);
-        }
-        else
-        {
-            UpdateChrome();
-            if (_chrome.SplitMenu.Visible)
-                UpdateSplitMenu();
-        }
-        _tabStrip.RemoveTab(tab.Button);
+        _chrome.CancelTabDrag();
+        _columns.Close(tab, tab.Opener);
+        ApplyPaneLayout();
+        if (!tab.Button.IsDisposed)
+            _chrome.RemoveTab(tab.Button);
         tab.View.Dispose();
         if (wasActive && !_chrome.SplitMenu.Visible)
             _active.View.Focus();
@@ -901,8 +882,9 @@ internal sealed class PreviewWindow : Form
 
     private void CycleTabs(int step)
     {
-        var index = (_tabs.IndexOf(_active) + step + _tabs.Count) % _tabs.Count;
-        SelectTab(_tabs[index]);
+        _columns.Cycle(step);
+        ApplyPaneLayout();
+        _active.View.Focus();
     }
 
     private void OpenIsolatedWindow()
@@ -968,7 +950,7 @@ internal sealed class PreviewWindow : Form
         var detail = string.IsNullOrEmpty(site) && tab.Status is StartingStatus or LoadingStatus ? tab.Status : site;
         if (tab.Profile == BrowserProfile.MyTvGuest)
             detail = string.IsNullOrEmpty(site) ? "访客模式" : $"{site} · 访客";
-        _tabStrip.SetIdentity(tab.Button, title, origin, detail);
+        _chrome.SetIdentity(tab.Button, title, origin, detail);
     }
 
     private void UpdateTab(BrowserTab tab)
@@ -990,7 +972,7 @@ internal sealed class PreviewWindow : Form
         var viaBwh = _active.Profile == BrowserProfile.WorkbenchBwh;
         _chrome.SetWorkbenchRoute(WorkbenchDestination(_active) is not null,
             _active.ChangingRoute ? !viaBwh : viaBwh, _active.ChangingRoute);
-        _chrome.SetSplitState(_panes.Count, _tabs.Count > 1);
+        _chrome.SetSplitState(_columns.Columns.Count, Tabs.Count() > 1);
         _chrome.SetJadeGuestRetryVisible(_active.JadeTrackerBlocked);
         var title = TabTitle(_active);
         UpdateTabIdentity(_active, title);

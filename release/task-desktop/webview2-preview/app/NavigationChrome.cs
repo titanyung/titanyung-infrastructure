@@ -5,6 +5,8 @@ namespace Titanyung.WebView2Preview;
 internal sealed class NavigationChrome : Panel
 {
     private const int RowHeight = 52;
+    private const int SplitToolbarHeight = 40;
+    private const int SplitTabsHeight = 44;
     private const int NoticeHeight = 28;
 
     private readonly ToolbarButton _back = new("BackButton", "返回", ToolbarIcon.Back);
@@ -43,12 +45,15 @@ internal sealed class NavigationChrome : Panel
     };
     private readonly Font _font = PreviewTheme.CreateFont(9);
     private readonly ToolTip _toolTip = new();
-    private readonly PageTabs _tabs;
+    private readonly List<PageTabs> _strips = [new PageTabs()];
+    private readonly TabDrag _drag;
+    private int ToolbarHeight => _strips.Count == 1 ? RowHeight : SplitToolbarHeight;
+    private int HeaderHeight => _strips.Count == 1 ? RowHeight : SplitToolbarHeight + SplitTabsHeight;
 
-    public NavigationChrome(PageTabs tabs, Action back, Action forward, Action reload,
+    public NavigationChrome(Action<PageTabs.PageTabButton, int, int> moveTab, Action back, Action forward, Action reload,
         Func<Task> toggleWorkbench, Func<Task> retryJadeInGuest, Action openIsolatedWindow)
     {
-        _tabs = tabs;
+        _drag = new TabDrag(_strips, moveTab);
         Name = "NavigationChrome";
         AccessibleName = "网页导航";
         AccessibleRole = AccessibleRole.ToolBar;
@@ -79,7 +84,7 @@ internal sealed class NavigationChrome : Panel
         _bwh.Font = _font;
         _guest.Font = _font;
         _split.Font = _font;
-        Controls.AddRange([_back, _forward, _reload, _tabs, _guest, _bwh, _split, _isolated, _notice]);
+        Controls.AddRange([_back, _forward, _reload, _strips[0], _guest, _bwh, _split, _isolated, _notice]);
         _toolTip.SetToolTip(_back, "返回（Alt + ←）");
         _toolTip.SetToolTip(_forward, "前进（Alt + →）");
         _toolTip.SetToolTip(_reload, "刷新（F5）");
@@ -88,6 +93,56 @@ internal sealed class NavigationChrome : Panel
         _toolTip.SetToolTip(_split, "同时查看最多四个标签页");
         _toolTip.SetToolTip(_isolated, "新建独立窗口，使用单独的登录状态和缓存（Ctrl + Shift + N）");
         ApplyPalette();
+    }
+
+    public PageTabs.PageTabButton CreateTab(Action select, Action close, bool pinned)
+    {
+        var tab = _strips[0].CreateTab(select, close, pinned);
+        _drag.Bind(tab);
+        return tab;
+    }
+
+    public void SetIdentity(PageTabs.PageTabButton tab, string title, string origin, string detail) =>
+        _strips[0].SetIdentity(tab, title, origin, detail);
+
+    public void RemoveTab(PageTabs.PageTabButton tab) => _strips[0].RemoveTab(tab);
+
+    public bool CancelTabDrag() => _drag.Cancel();
+
+    public void ShowTabs((PageTabs.PageTabButton[] Tabs, PageTabs.PageTabButton Selected)[] columns,
+        PageTabs.PageTabButton active)
+    {
+        CancelTabDrag();
+        SuspendLayout();
+        try
+        {
+            while (_strips.Count < columns.Length)
+            {
+                var strip = new PageTabs();
+                _strips.Add(strip);
+                Controls.Add(strip);
+            }
+            // Reparent every surviving button before disposing any empty strip.
+            for (var i = 0; i < columns.Length; i++)
+            {
+                var (tabs, selected) = columns[i];
+                _strips[i].AccessibleName = columns.Length > 1 ? $"第 {i + 1} 栏标签" : "网页标签";
+                _strips[i].ShowTabs(tabs, selected, selected == active);
+            }
+            while (_strips.Count > columns.Length)
+            {
+                var obsolete = _strips[^1];
+                _strips.RemoveAt(_strips.Count - 1);
+                obsolete.Dispose();
+            }
+            UpdateHeight();
+        }
+        finally
+        {
+            ResumeLayout(performLayout: true);
+        }
+        PerformLayout();
+        Invalidate();
     }
 
     public int NavigationButtonCount => Controls.OfType<Button>().Count(button => button.Visible);
@@ -151,7 +206,8 @@ internal sealed class NavigationChrome : Panel
         _notice.ForeColor = PreviewTheme.Text;
         foreach (var button in Controls.OfType<ToolbarButton>())
             button.BackColor = PreviewTheme.Window;
-        _tabs.ApplyPalette();
+        foreach (var strip in _strips)
+            strip.ApplyPalette();
         Invalidate(invalidateChildren: true);
     }
 
@@ -163,15 +219,15 @@ internal sealed class NavigationChrome : Panel
         Invalidate(invalidateChildren: true);
     }
 
-    private void UpdateHeight() => Height = Pixels(RowHeight + (_notice.Text.Length == 0 ? 0 : NoticeHeight));
+    private void UpdateHeight() => Height = Pixels(HeaderHeight + (_notice.Text.Length == 0 ? 0 : NoticeHeight));
 
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (_tabs is null)
+        if (_strips is null || _strips.Count == 0)
             return;
 
-        var rowHeight = Pixels(RowHeight);
+        var rowHeight = Pixels(ToolbarHeight);
         var inset = Pixels(9);
         var size = Pixels(30);
         var y = (rowHeight - size) / 2;
@@ -194,20 +250,38 @@ internal sealed class NavigationChrome : Panel
         }
 
         var tabsLeft = x + Pixels(8);
-        _tabs.SetBounds(tabsLeft, Pixels(4), Math.Max(0, right - tabsLeft), rowHeight - Pixels(8));
+        if (_strips.Count == 1)
+        {
+            _strips[0].SetBounds(tabsLeft, Pixels(4), Math.Max(0, right - tabsLeft), rowHeight - Pixels(8));
+        }
+        else
+        {
+            for (var i = 0; i < _strips.Count; i++)
+            {
+                var column = BrowserPaneHost.ColumnBounds(ClientSize, DeviceDpi, _strips.Count, i);
+                _strips[i].SetBounds(column.Left, rowHeight, column.Width, Pixels(HeaderHeight) - rowHeight);
+            }
+        }
         _notice.Padding = new Padding(Pixels(12), 0, Pixels(12), 0);
-        _notice.SetBounds(0, rowHeight, Width, Pixels(NoticeHeight));
+        _notice.SetBounds(0, Pixels(HeaderHeight), Width, Pixels(NoticeHeight));
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         using var divider = new Pen(PreviewTheme.ChromeDivider);
+        for (var i = 1; i < _strips.Count; i++)
+        {
+            var x = (_strips[i - 1].Right + _strips[i].Left) / 2;
+            e.Graphics.DrawLine(divider, x, Pixels(ToolbarHeight + 4), x, Pixels(HeaderHeight - 4));
+        }
         e.Graphics.DrawLine(divider, 0, Height - 1, Width, Height - 1);
     }
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing)
+            _drag.Dispose();
         base.Dispose(disposing);
         if (disposing)
         {

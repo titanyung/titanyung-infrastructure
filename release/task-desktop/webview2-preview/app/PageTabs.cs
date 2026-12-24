@@ -4,7 +4,10 @@ namespace Titanyung.WebView2Preview;
 
 internal sealed class PageTabs : Panel
 {
-    private readonly List<PageTabButton> _tabs = [];
+    private PageTabButton[] _tabs = [];
+    private readonly Panel _marker = new() { Visible = false, Enabled = false };
+    private bool _dragScroll;
+    private int _slots;
     private readonly ToolbarButton _overflow = new("TabsOverflowButton", "全部标签", ToolbarIcon.Overflow)
     {
         Visible = false
@@ -30,17 +33,37 @@ internal sealed class PageTabs : Panel
             e.Cancel = _menu.Items.Count == 0;
         };
         _tip.SetToolTip(_overflow, "全部标签");
-        Controls.Add(_overflow);
+        Controls.AddRange([_overflow, _marker]);
         ApplyPalette();
     }
 
-    public PageTabButton AddTab(Action select, Action close, bool pinned)
+    public PageTabButton CreateTab(Action select, Action close, bool pinned)
     {
         var tab = new PageTabButton(select, close, pinned, _titleFont, _originFont);
-        _tabs.Add(tab);
-        Controls.Add(tab);
         tab.ApplyPalette();
         return tab;
+    }
+
+    public void ShowTabs(PageTabButton[] tabs, PageTabButton selected, bool focused)
+    {
+        SuspendLayout();
+        try
+        {
+            _tabs = tabs;
+            _active = selected;
+            foreach (var tab in tabs)
+            {
+                if (tab.Parent != this)
+                    Controls.Add(tab);
+                tab.SetSelected(tab == selected);
+                tab.SetInPane(tab == selected && focused);
+            }
+        }
+        finally
+        {
+            ResumeLayout(performLayout: false);
+        }
+        PerformLayout();
     }
 
     public void SetIdentity(PageTabButton tab, string title, string origin, string detail)
@@ -50,24 +73,47 @@ internal sealed class PageTabs : Panel
         tab.SetIdentity(title, origin, detail);
     }
 
-    public void SelectTab(PageTabButton tab)
+    public int PreviewDrop(int x, bool append = false)
     {
-        _active?.SetSelected(false);
-        _active = tab;
-        tab.SetSelected(true);
+        var end = _firstVisible + _slots;
+        var slot = append ? end : _firstVisible;
+        while (slot < end && x >= _tabs[slot].Left + _tabs[slot].Width / 2)
+            slot++;
+        var edge = slot == end ? _tabs[end - 1].Right : _tabs[slot].Left;
+        var width = Pixels(3);
+        _marker.SetBounds(Math.Clamp(edge - width / 2, 0, Math.Max(0, Width - width)),
+            Pixels(4), width, Height - Pixels(8));
+        _marker.Visible = true;
+        _marker.BringToFront();
+        return append ? _tabs.Length : slot;
+    }
+
+    public void ScrollAtEdge(int x)
+    {
+        var left = x < Pixels(17);
+        var right = x >= (_overflow.Visible ? _overflow.Left : Width) - Pixels(17);
+        if (!left && !right)
+            return;
+        var next = Math.Clamp(_firstVisible + (left ? -1 : 1), 0, _tabs.Length - _slots);
+        if (next == _firstVisible)
+            return;
+        _firstVisible = next;
+        _dragScroll = true;
         PerformLayout();
     }
 
-    public void MarkPanes(IEnumerable<PageTabButton> panes)
+    public void ClearDrop()
     {
-        var displayed = panes.ToHashSet();
-        foreach (var tab in _tabs)
-            tab.SetInPane(displayed.Contains(tab));
+        _marker.Visible = false;
+        if (_dragScroll)
+        {
+            _dragScroll = false;
+            PerformLayout();
+        }
     }
 
     public void RemoveTab(PageTabButton tab)
     {
-        _tabs.Remove(tab);
         _tip.SetToolTip(tab.SelectButton, null);
         tab.Dispose();
         PerformLayout();
@@ -77,6 +123,7 @@ internal sealed class PageTabs : Panel
     {
         BackColor = PreviewTheme.Window;
         _overflow.BackColor = PreviewTheme.Window;
+        _marker.BackColor = PreviewTheme.Focus;
         foreach (var tab in _tabs)
             tab.ApplyPalette();
         Invalidate(invalidateChildren: true);
@@ -111,29 +158,39 @@ internal sealed class PageTabs : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
+        if (_tabs.Length == 0)
+            return;
         var gap = Pixels(4);
         var minWidth = Pixels(123);
         var maxWidth = Pixels(208);
         var overflowWidth = Pixels(32);
         var y = Pixels(2);
         var height = Math.Max(0, Height - 2 * y);
-        var needsOverflow = _tabs.Count * (minWidth + gap) - gap > Width;
+        var needsOverflow = _tabs.Length * (minWidth + gap) - gap > Width;
         _overflow.Visible = needsOverflow;
         if (needsOverflow)
             _overflow.SetBounds(Width - overflowWidth, (Height - overflowWidth) / 2, overflowWidth, overflowWidth);
 
         var tabSpace = Math.Max(0, Width - (needsOverflow ? overflowWidth + gap : 0));
-        var slots = Math.Max(1, Math.Min(_tabs.Count, (tabSpace + gap) / (minWidth + gap)));
-        var selected = _active is null ? 0 : Math.Max(0, _tabs.IndexOf(_active));
-        _firstVisible = Math.Clamp(_firstVisible, 0, Math.Max(0, _tabs.Count - slots));
-        _firstVisible = Math.Clamp(_firstVisible, Math.Max(0, selected - slots + 1), selected);
+        var slots = Math.Max(1, Math.Min(_tabs.Length, (tabSpace + gap) / (minWidth + gap)));
+        var selected = _active is null ? 0 : Math.Max(0, Array.IndexOf(_tabs, _active));
+        _firstVisible = Math.Clamp(_firstVisible, 0, Math.Max(0, _tabs.Length - slots));
+        _slots = slots;
+        if (!_dragScroll)
+            _firstVisible = Math.Clamp(_firstVisible, Math.Max(0, selected - slots + 1), selected);
         var width = Math.Min(maxWidth, Math.Max(0, (tabSpace + gap) / slots - gap));
 
-        for (var index = 0; index < _tabs.Count; index++)
+        for (var index = 0; index < _tabs.Length; index++)
         {
             var tab = _tabs[index];
             var slot = index - _firstVisible;
             var visible = slot >= 0 && slot < slots;
+            // Hiding the source HWND would cancel capture during edge scrolling.
+            if (!visible && tab.Dragging)
+            {
+                tab.Left = -tab.Width;
+                continue;
+            }
             tab.Visible = visible;
             if (visible)
                 tab.SetBounds(slot * (width + gap), y, width, height);
@@ -162,6 +219,7 @@ internal sealed class PageTabs : Panel
         private bool _selected;
         private bool _hover;
         private bool _inPane;
+        public bool Dragging { get; set; }
         public Button SelectButton => _selector;
         public string Title => _selector.Text;
 
@@ -169,7 +227,7 @@ internal sealed class PageTabs : Panel
         {
             _select = select;
             _selector = new TabSelector(titleFont, originFont);
-            _selector.Click += (_, _) => ActivateTab();
+            _selector.Click += (_, _) => { if (!Dragging) ActivateTab(); };
             _selector.MouseEnter += (_, _) => SetHover(true);
             _selector.MouseLeave += (_, _) => SetHover(false);
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -205,6 +263,8 @@ internal sealed class PageTabs : Panel
 
         public void SetSelected(bool selected)
         {
+            if (_selected == selected)
+                return;
             _selected = selected;
             _selector.SelectedTab = selected;
             ApplyPalette();
@@ -262,7 +322,7 @@ internal sealed class PageTabs : Panel
             using var shape = PreviewTheme.RoundedPath(new Rectangle(0, 0, Width - 1, Height - 1), Pixels(10));
             using var color = new SolidBrush(TabSurface);
             e.Graphics.FillPath(color, shape);
-            if (_selected)
+            if (_selected && _inPane)
             {
                 using var accent = new Pen(PreviewTheme.Focus, Pixels(2)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
                 e.Graphics.DrawLine(accent, Pixels(6), Height / 2 - Pixels(7), Pixels(6), Height / 2 + Pixels(7));

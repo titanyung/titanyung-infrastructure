@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -49,6 +50,10 @@ internal sealed class SmokeChecks
     public bool IsolatedWindowDataSeparated { get; set; }
     public bool IsolatedWindowTabsStayLocal { get; set; }
     public bool SplitView { get; set; }
+    public bool TabDragReorder { get; set; }
+    public bool CrossColumnDrag { get; set; }
+    public bool DragPreservesPage { get; set; }
+    public bool SplitTabHeaders { get; set; }
 }
 
 internal sealed class SmokeDiagnostics
@@ -292,6 +297,8 @@ internal sealed class SmokeTest : IDisposable
         await VerifyLayoutAsync(window, workbench, tv, cancellation);
         Report.Checks.NarrowChromeFits = true;
 
+        await VerifyTabDragAsync(window, workbench, dashboard, tv, cancellation);
+
         Report.Stage = "jade-guest-retry";
         await VerifyJadeGuestRetryAsync(window, workbench, tv, nextPage, cancellation);
         Report.Checks.JadeGuestRetryIsolated = true;
@@ -300,6 +307,7 @@ internal sealed class SmokeTest : IDisposable
         window.SelectTab(workbench);
         await VerifyIsolatedWindowAsync(window, workbench, splitPanes, cancellation);
         Report.Checks.SplitView = true;
+        Report.Checks.SplitTabHeaders = true;
 
         Report.Stage = "bwh-workbench-button";
         LiveRelay = Environment.GetEnvironmentVariable("TASK_WEBVIEW2_SMOKE_LIVE_BWH") == "1";
@@ -513,6 +521,107 @@ internal sealed class SmokeTest : IDisposable
         window.CloseTab(guest);
     }
 
+    private static Control[] TabStrips(PreviewWindow window) =>
+        window.Controls.Find("PageTabs", true).Where(strip => strip.Visible)
+            .OrderBy(strip => strip.PointToScreen(Point.Empty).X).ToArray();
+
+    private static Button[] CheckTitles(PreviewWindow window, int column, params string[] titles)
+    {
+        var buttons = TabStrips(window)[column].Controls.Find("PageTabSelect", true)
+            .OfType<Button>().OrderBy(button => button.PointToScreen(Point.Empty).X).ToArray();
+        if (buttons.Any(button => !button.Visible) || !buttons.Select(button => button.Text).SequenceEqual(titles))
+            throw new InvalidOperationException($"Unexpected visual order in tab column {column + 1}.");
+        return buttons;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMouseMessage(nint handle, uint message, nuint button, nint coordinates);
+
+    // Exercise the real selector's capture and hit testing without moving the machine's cursor.
+    private static async Task DragTitleAsync(Button source, Button target, bool after, bool cancel = false)
+    {
+        const uint down = 0x0201, move = 0x0200, up = 0x0202;
+        static nint Pack(Point point) => (point.X & 0xffff) | (point.Y << 16);
+        var start = new Point(source.Width / 2, source.Height / 2);
+        var drop = source.PointToClient(target.PointToScreen(new Point(
+            after ? target.Width * 3 / 4 : target.Width / 4, target.Height / 2)));
+        var handle = source.Handle;
+        SendMouseMessage(handle, down, 1, Pack(start));
+        SendMouseMessage(handle, move, 1, Pack(drop));
+        if (cancel)
+        {
+            drop.Y = -source.Height * 5;
+            SendMouseMessage(handle, move, 1, Pack(drop));
+        }
+        SendMouseMessage(handle, up, 0, Pack(drop));
+        await Task.Yield();
+    }
+
+    private async Task VerifyTabDragAsync(PreviewWindow window, CoreWebView2 workbench,
+        CoreWebView2 dashboard, CoreWebView2 television, CancellationToken cancellation)
+    {
+        Report.Stage = "tab-drag-reorder";
+        ArrangeWindow(window, 1160, 720);
+        // Keep the three test titles in view even on a narrow build desktop.
+        window.Width = Math.Max(window.Width, 1100 * window.DeviceDpi / 96);
+        const string home = "工作台";
+        var board = dashboard.DocumentTitle;
+        var tv = television.DocumentTitle;
+        window.SelectTab(dashboard);
+        await dashboard.ExecuteScriptAsync("""
+            const field = document.createElement('textarea');
+            field.id = 'drag-draft';
+            field.value = 'unsaved text';
+            document.body.appendChild(field);
+            """).WaitAsync(cancellation);
+        var original = CheckTitles(window, 0, home, board, tv);
+        await DragTitleAsync(original[1], original[2], after: true);
+        var reordered = CheckTitles(window, 0, home, tv, board);
+        VerifyVisiblePanes(window, [dashboard]);
+        Report.Stage = "tab-drag-outside-cancels";
+        await DragTitleAsync(reordered[2], reordered[1], after: false, cancel: true);
+        CheckTitles(window, 0, home, tv, board);
+        Report.Checks.TabDragReorder = true;
+
+        Report.Stage = "tab-drag-between-columns";
+        window.SelectTab(workbench);
+        await ShowSplitTabAsync(window, board, 1, cancellation);
+        VerifySplitColumns(window, [workbench, dashboard]);
+        var left = CheckTitles(window, 0, home, tv);
+        var right = CheckTitles(window, 1, board);
+        left[1].PerformClick();
+        VerifySplitColumns(window, [television, dashboard]);
+        await DragTitleAsync(left[1], right[0], after: false);
+        VerifySplitColumns(window, [workbench, television]);
+        CheckTitles(window, 0, home);
+        right = CheckTitles(window, 1, tv, board);
+        right[1].PerformClick();
+        VerifySplitColumns(window, [workbench, dashboard]);
+
+        Report.Stage = "tab-drag-reorder-inside-column";
+        await DragTitleAsync(right[1], right[0], after: false);
+        right = CheckTitles(window, 1, board, tv);
+        VerifySplitColumns(window, [workbench, dashboard]);
+        await DragTitleAsync(right[0], CheckTitles(window, 0, home)[0], after: true);
+        VerifySplitColumns(window, [dashboard, television]);
+        left = CheckTitles(window, 0, home, board);
+        right = CheckTitles(window, 1, tv);
+        if (window.CurrentCore != dashboard ||
+            await dashboard.ExecuteScriptAsync("document.querySelector('#drag-draft')?.value").WaitAsync(cancellation)
+                != "\"unsaved text\"")
+            throw new InvalidOperationException("Moving a tab did not keep its browser and draft.");
+        Report.Checks.DragPreservesPage = true;
+
+        Report.Stage = "tab-drag-collapse-empty-column";
+        await DragTitleAsync(right[0], left[1], after: true);
+        VerifyVisiblePanes(window, [television]);
+        VerifyCompactRow(window);
+        CheckTitles(window, 0, home, board, tv);
+        if (window.CurrentCore != television || window.BrowserTabCount != 3 || window.BrowserWindowCount != 1)
+            throw new InvalidOperationException("Moving the last tab did not collapse the empty column.");
+        Report.Checks.CrossColumnDrag = true;
+    }
+
     private async Task<CoreWebView2[]> VerifySplitViewAsync(
         PreviewWindow window, CoreWebView2 workbench, CoreWebView2 dashboard, CoreWebView2 television,
         string nextPage, CancellationToken cancellation)
@@ -715,7 +824,6 @@ internal sealed class SmokeTest : IDisposable
     {
         var views = VerifySplitColumns(window, expected);
         ArrangeWindow(window, 720, 520);
-        VerifyCompactRow(window);
         VerifySplitColumns(window, expected);
         ArrangeWindow(window, 1160, 720);
         return views;
@@ -724,7 +832,18 @@ internal sealed class SmokeTest : IDisposable
     private static WebView2[] VerifySplitColumns(PreviewWindow window, CoreWebView2[] expected)
     {
         var views = VerifyVisiblePanes(window, expected);
+        VerifyCompactRow(window);
         var columns = expected.Select(window.PaneBounds).ToArray();
+        var strips = TabStrips(window);
+        for (var index = 0; index < columns.Length; index++)
+        {
+            var strip = strips[index];
+            var left = window.PointToClient(strip.PointToScreen(Point.Empty)).X;
+            if (left != columns[index].Left || strip.Width != columns[index].Width ||
+                !strip.Controls.Find("PageTabSelect", true).Any(button => button.Visible) ||
+                strip.Controls.Find("TabsOverflowButton", true).Length != 1)
+                throw new InvalidOperationException($"Tab strip {index + 1} did not match its web column.");
+        }
         var content = window.ActiveContentBounds;
         var dpi = window.DeviceDpi;
         var inset = (2 * dpi + 48) / 96;
@@ -862,7 +981,10 @@ internal sealed class SmokeTest : IDisposable
     private static void VerifyCompactRow(PreviewWindow window)
     {
         var navigation = window.Controls.Find("NavigationChrome", true).Single();
-        var tabs = navigation.Controls.Find("PageTabs", true).Single();
+        var strips = TabStrips(window);
+        if (strips.Length != window.VisiblePaneCount)
+            throw new InvalidOperationException("Each pane needs its own visible tab strip.");
+        var tabs = strips[0];
         var back = navigation.Controls.Find("BackButton", true).Single();
         var split = navigation.Controls.Find("SplitViewButton", true).Single();
         var isolated = navigation.Controls.Find("NewIsolatedWindow", true).Single();
@@ -876,6 +998,22 @@ internal sealed class SmokeTest : IDisposable
         var backBounds = Bounds(back);
         var splitBounds = Bounds(split);
         var isolatedBounds = Bounds(isolated);
+        if (strips.Length > 1)
+        {
+            var notice = navigation.Controls.Find("NavigationNotice", true).Single();
+            var rows = chrome - (notice.Visible ? notice.Height : 0);
+            if (Math.Abs(rows - 84 * scale) > 2 ||
+                content.Left != 0 || content.Right != window.ClientSize.Width ||
+                Math.Abs(content.Top - chrome) > 2 || content.Bottom != window.ClientSize.Height ||
+                !back.Visible || !split.Visible || !isolated.Visible ||
+                backBounds.Left < 0 || splitBounds.Right > isolatedBounds.Left ||
+                isolatedBounds.Right > window.ClientSize.Width ||
+                strips.Select(Bounds).Any(bounds => bounds.Width <= 0 || bounds.Bottom > chrome ||
+                    bounds.Top < Math.Max(backBounds.Bottom, Math.Max(splitBounds.Bottom, isolatedBounds.Bottom)) ||
+                    Math.Abs(bounds.Height - 44 * scale) > 2 || bounds.Top != tabBounds.Top))
+                throw new InvalidOperationException("Split tab strips overlapped the toolbar or the web content.");
+            return;
+        }
         if (chrome < 48 * scale - 1 || chrome > 56 * scale + 1 ||
             content.Left != 0 || content.Right != window.ClientSize.Width ||
             Math.Abs(content.Top - chrome) > 2 || content.Bottom != window.ClientSize.Height ||
