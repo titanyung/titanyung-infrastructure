@@ -531,6 +531,8 @@ internal sealed class SmokeTest : IDisposable
             .OfType<Button>().OrderBy(button => button.PointToScreen(Point.Empty).X).ToArray();
         if (buttons.Any(button => !button.Visible) || !buttons.Select(button => button.Text).SequenceEqual(titles))
             throw new InvalidOperationException($"Unexpected visual order in tab column {column + 1}.");
+        if (!buttons.Select(button => button.Parent!.TabIndex).SequenceEqual(Enumerable.Range(0, titles.Length)))
+            throw new InvalidOperationException($"Focus order differs from tab order in column {column + 1}.");
         return buttons;
     }
 
@@ -538,7 +540,7 @@ internal sealed class SmokeTest : IDisposable
     private static extern nint SendMouseMessage(nint handle, uint message, nuint button, nint coordinates);
 
     // Exercise the real selector's capture and hit testing without moving the machine's cursor.
-    private static async Task DragTitleAsync(Button source, Button target, bool after, bool cancel = false)
+    private static async Task DragTitleAsync(Button source, Control target, bool after, bool cancel = false)
     {
         const uint down = 0x0201, move = 0x0200, up = 0x0202;
         static nint Pack(Point point) => (point.X & 0xffff) | (point.Y << 16);
@@ -613,7 +615,9 @@ internal sealed class SmokeTest : IDisposable
         Report.Checks.DragPreservesPage = true;
 
         Report.Stage = "tab-drag-collapse-empty-column";
-        await DragTitleAsync(right[0], left[1], after: true);
+        // Releasing on the page, below the tab strip, appends to the target column.
+        var targetPage = VerifyVisiblePanes(window, [dashboard, television]).Single(view => view.CoreWebView2 == dashboard);
+        await DragTitleAsync(right[0], targetPage, after: true);
         VerifyVisiblePanes(window, [television]);
         VerifyCompactRow(window);
         CheckTitles(window, 0, home, board, tv);

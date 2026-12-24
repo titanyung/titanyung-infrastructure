@@ -51,13 +51,16 @@ internal sealed class PageTabs : Panel
         {
             _tabs = tabs;
             _active = selected;
-            foreach (var tab in tabs)
+            for (var index = 0; index < tabs.Length; index++)
             {
+                var tab = tabs[index];
                 if (tab.Parent != this)
                     Controls.Add(tab);
+                tab.TabIndex = index;
                 tab.SetSelected(tab == selected);
                 tab.SetInPane(tab == selected && focused);
             }
+            _overflow.TabIndex = tabs.Length;
         }
         finally
         {
